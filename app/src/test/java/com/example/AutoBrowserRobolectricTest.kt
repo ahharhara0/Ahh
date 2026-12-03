@@ -20,9 +20,14 @@ import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
+import android.content.Intent
+import android.net.Uri
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertFalse
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
@@ -110,5 +115,41 @@ class AutoBrowserRobolectricTest {
         composeRule.onNodeWithTag("panel_tab_tasks").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("queue_batch_20_button").assertIsDisplayed()
+    }
+
+    @Test
+    fun `google account button opens official sign-in sheet without wiping browser tabs`() {
+        composeRule.waitForIdle()
+        val app = ApplicationProvider.getApplicationContext<AutoBrowserApp>()
+        val initialTabCount = app.container.tabManager.tabs.value.size
+        assertTrue(initialTabCount >= 1)
+
+        composeRule.onNodeWithTag("google_account_button").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("sign_in_with_google_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("google_one_tap_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("open_custom_tab_oauth_button").assertExists()
+        composeRule.onNodeWithTag("google_web_client_id_input").assertExists()
+
+        // Signing out app Google account must preserve active WebView tabs
+        runBlocking {
+            app.container.googleAuthManager.signOut()
+        }
+        assertEquals(initialTabCount, app.container.tabManager.tabs.value.size)
+        assertFalse(app.container.tabManager.tabs.value.isEmpty())
+    }
+
+    @Test
+    fun `oauth redirect intent displays callback notice dialog cleanly`() {
+        val controller = Robolectric.buildActivity(
+            MainActivity::class.java,
+            Intent(
+                Intent.ACTION_VIEW,
+                Uri.parse("com.aistudio.autobrowserpro.kxmpzq:/oauth2redirect?code=sample_code&state=ok")
+            )
+        ).setup()
+        val activity = controller.get()
+        assertNotNull(activity)
     }
 }

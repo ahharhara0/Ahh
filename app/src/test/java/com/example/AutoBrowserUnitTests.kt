@@ -1,5 +1,7 @@
 package com.example
 
+import com.example.auth.GoogleAccountSession
+import com.example.auth.GoogleOAuthPolicyHelper
 import com.example.automation.JsDomScripts
 import com.example.editor.PythonEditorTools
 import com.example.security.BridgeSecurityGuard
@@ -209,5 +211,58 @@ class AutoBrowserUnitTests {
 
         val linksScript = JsDomScripts.extractLinks()
         assertTrue(linksScript.contains("a[href]"))
+    }
+
+    @Test
+    fun `google oauth policy helper detects oauth sign-in urls while allowing normal google browsing`() {
+        assertTrue(GoogleOAuthPolicyHelper.isGoogleOAuthOrSignInUrl("https://accounts.google.com/o/oauth2/v2/auth?client_id=123"))
+        assertTrue(GoogleOAuthPolicyHelper.isGoogleOAuthOrSignInUrl("https://accounts.google.com/v3/signin/identifier"))
+        assertTrue(GoogleOAuthPolicyHelper.isGoogleOAuthOrSignInUrl("https://accounts.google.com/ServiceLogin"))
+        assertTrue(GoogleOAuthPolicyHelper.isGoogleOAuthOrSignInUrl("https://accounts.google.com"))
+
+        // Regular Google Search / Docs / Example URLs must NOT be intercepted away from WebView
+        assertFalse(GoogleOAuthPolicyHelper.isGoogleOAuthOrSignInUrl("https://www.google.com/search?q=kotlin"))
+        assertFalse(GoogleOAuthPolicyHelper.isGoogleOAuthOrSignInUrl("https://docs.google.com/document/d/1"))
+        assertFalse(GoogleOAuthPolicyHelper.isGoogleOAuthOrSignInUrl("https://example.com/login"))
+    }
+
+    @Test
+    fun `google oauth policy helper parses redirect callbacks, web client ids, and jwt expiration`() {
+        val ok = GoogleOAuthPolicyHelper.parseOAuthCallbackUri(
+            "com.aistudio.autobrowserpro.kxmpzq:/oauth2redirect?code=auth_code_123&state=xyz"
+        )
+        assertTrue(ok != null && ok.isSuccess && ok.hasCode)
+        assertEquals("xyz", ok?.state)
+
+        val denied = GoogleOAuthPolicyHelper.parseOAuthCallbackUri(
+            "com.aistudio.autobrowserpro.kxmpzq:/oauth2redirect?error=access_denied"
+        )
+        assertTrue(denied != null && !denied.isSuccess)
+        assertEquals("access_denied", denied?.error)
+
+        assertEquals(null, GoogleOAuthPolicyHelper.parseOAuthCallbackUri("https://example.com/callback?code=1"))
+
+        assertTrue(GoogleOAuthPolicyHelper.validateWebClientId("").isFailure)
+        assertTrue(GoogleOAuthPolicyHelper.validateWebClientId("invalid-id").isFailure)
+        assertTrue(
+            GoogleOAuthPolicyHelper.validateWebClientId("123456789012-abcdefg.apps.googleusercontent.com").isSuccess
+        )
+
+        val header = GoogleOAuthPolicyHelper.base64UrlEncode("""{"alg":"RS256"}""".toByteArray())
+        val payload = GoogleOAuthPolicyHelper.base64UrlEncode("""{"sub":"42","exp":2000000000}""".toByteArray())
+        val fakeJwt = "$header.$payload.sig"
+        assertEquals(2000000000_000L, GoogleOAuthPolicyHelper.parseJwtExpirationMs(fakeJwt))
+
+        val session = GoogleAccountSession(
+            email = "dev@example.com",
+            displayName = "Auto Browser",
+            idToken = fakeJwt,
+            idTokenExpiresAtMs = 1_000L,
+            accessToken = null
+        )
+        assertEquals("AB", session.initials())
+        assertTrue(session.isIdTokenExpired(nowMs = 2_000L))
+        assertFalse(session.isIdTokenExpired(nowMs = 500L))
+        assertTrue(session.isAccessTokenExpired(nowMs = 500L))
     }
 }

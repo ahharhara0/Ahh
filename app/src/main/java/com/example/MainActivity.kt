@@ -1,5 +1,6 @@
 package com.example
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -17,6 +18,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        handleIncomingOAuthIntent(intent)
         setContent {
             val settings by viewModel.settings.collectAsStateWithLifecycle()
             AutoBrowserTheme(
@@ -26,5 +28,16 @@ class MainActivity : ComponentActivity() {
                 AutoBrowserMainScreen(viewModel = viewModel)
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingOAuthIntent(intent)
+    }
+
+    private fun handleIncomingOAuthIntent(intent: Intent?) {
+        val dataUri = intent?.dataString ?: return
+        viewModel.handleOAuthRedirectUri(dataUri)
     }
 }

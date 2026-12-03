@@ -14,6 +14,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Key
@@ -45,6 +46,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import com.example.auth.GoogleSignInUiState
 import com.example.automation.PlaywrightFeasibilityReport
 import com.example.sessions.ResourceSnapshot
 import com.example.storage.AppSettings
@@ -59,6 +61,8 @@ fun SettingsAndVaultSheet(
     settings: AppSettings,
     resourceSnapshot: ResourceSnapshot,
     secretAliases: List<String>,
+    googleAuthState: GoogleSignInUiState = GoogleSignInUiState.SignedOut,
+    onOpenGoogleAccount: () -> Unit = {},
     onUpdateTheme: (ThemePreference) -> Unit,
     onUpdateLanguage: (LanguagePreference) -> Unit,
     onUpdateBackend: (BackendPreference) -> Unit,
@@ -86,6 +90,47 @@ fun SettingsAndVaultSheet(
                 .padding(horizontal = 16.dp, vertical = 8.dp)
         ) {
             Text("Settings & Security Vault", style = MaterialTheme.typography.titleLarge)
+            Spacer(Modifier.height(10.dp))
+
+            // Google Account & Official OAuth Summary Card
+            val signedInSession = when (googleAuthState) {
+                is GoogleSignInUiState.SignedIn -> googleAuthState.session
+                is GoogleSignInUiState.Error -> googleAuthState.fallbackSession
+                else -> null
+            }
+            Surface(
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.3f),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.padding(12.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.AccountCircle,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(28.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Google Account & OAuth", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            text = signedInSession?.let { "${it.displayName} (${it.email})" }
+                                ?: "Not signed in • Credential Manager & Custom Tabs",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = { onDismiss(); onOpenGoogleAccount() },
+                        modifier = Modifier.testTag("settings_google_account_button")
+                    ) {
+                        Text(if (signedInSession != null) "Manage" else "Sign In")
+                    }
+                }
+            }
             Spacer(Modifier.height(12.dp))
 
             // Theme

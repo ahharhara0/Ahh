@@ -26,6 +26,7 @@ import androidx.webkit.Profile
 import androidx.webkit.ProfileStore
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import com.example.auth.GoogleOAuthPolicyHelper
 import com.example.security.UrlSecurityPolicy
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -61,6 +62,8 @@ class WebViewTabController(
         data class SslSecurityError(val url: String, val errorCode: Int) : TabWebViewEvent()
         data class ConsoleJsError(val message: String, val line: Int) : TabWebViewEvent()
         data class RendererGone(val didCrash: Boolean) : TabWebViewEvent()
+        data class GoogleOAuthIntercepted(val url: String) : TabWebViewEvent()
+        data class OAuthRedirectReceived(val uri: String) : TabWebViewEvent()
     }
 
     private var webView: WebView? = null
@@ -122,6 +125,14 @@ class WebViewTabController(
                     request: WebResourceRequest?
                 ): Boolean {
                     val targetUrl = request?.url?.toString() ?: return false
+                    if (GoogleOAuthPolicyHelper.isOAuthCallbackUri(targetUrl)) {
+                        onStateChanged(TabWebViewEvent.OAuthRedirectReceived(targetUrl))
+                        return true
+                    }
+                    if (GoogleOAuthPolicyHelper.isGoogleOAuthOrSignInUrl(targetUrl)) {
+                        onStateChanged(TabWebViewEvent.GoogleOAuthIntercepted(targetUrl))
+                        return true
+                    }
                     return when (UrlSecurityPolicy.evaluateNavigation(targetUrl, httpsOnly = false)) {
                         is UrlSecurityPolicy.UrlDecision.Blocked -> true
                         else -> false
@@ -222,7 +233,11 @@ class WebViewTabController(
                     val hitResult = view?.hitTestResult
                     val extra = hitResult?.extra
                     if (!extra.isNullOrBlank()) {
-                        onOpenPopupUrl(extra)
+                        if (GoogleOAuthPolicyHelper.isGoogleOAuthOrSignInUrl(extra)) {
+                            onStateChanged(TabWebViewEvent.GoogleOAuthIntercepted(extra))
+                        } else {
+                            onOpenPopupUrl(extra)
+                        }
                     }
                     return false
                 }

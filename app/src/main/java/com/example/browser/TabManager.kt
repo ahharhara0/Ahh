@@ -6,6 +6,7 @@ import android.webkit.WebStorage
 import androidx.webkit.Profile
 import androidx.webkit.ProfileStore
 import androidx.webkit.WebViewFeature
+import com.example.auth.GoogleOAuthPolicyHelper
 import com.example.security.UrlSecurityPolicy
 import com.example.storage.BrowserRepository
 import com.example.storage.LogRepository
@@ -43,6 +44,8 @@ class TabManager(
     sealed class BrowserEvent {
         data class HttpConfirmationRequired(val tabId: String, val url: String, val reason: String) : BrowserEvent()
         data class DownloadConfirmationRequired(val url: String, val mimeType: String?, val userAgent: String?) : BrowserEvent()
+        data class ExternalOAuthConfirmationRequired(val tabId: String, val url: String) : BrowserEvent()
+        data class OAuthRedirectReceived(val uri: String) : BrowserEvent()
         data class Message(val text: String) : BrowserEvent()
     }
 
@@ -230,6 +233,10 @@ class TabManager(
         val effectiveHttpsOnly = if (bypassHttpWarning) false else httpsOnlyEnabled
         when (val decision = UrlSecurityPolicy.evaluateNavigation(rawUrlOrQuery, effectiveHttpsOnly)) {
             is UrlSecurityPolicy.UrlDecision.Allowed -> {
+                if (GoogleOAuthPolicyHelper.isGoogleOAuthOrSignInUrl(decision.normalizedUrl)) {
+                    _events.tryEmit(BrowserEvent.ExternalOAuthConfirmationRequired(tabId, decision.normalizedUrl))
+                    return
+                }
                 _tabs.update { list ->
                     list.map {
                         if (it.id == tabId) {
@@ -440,6 +447,15 @@ class TabManager(
                         message = "WebView renderer terminated on tab $tabId (didCrash=${event.didCrash}). Handled safely."
                     )
                 }
+            }
+            is WebViewTabController.TabWebViewEvent.GoogleOAuthIntercepted -> {
+                _tabs.update { list ->
+                    list.map { if (it.id == tabId) it.copy(isLoading = false) else it }
+                }
+                _events.tryEmit(BrowserEvent.ExternalOAuthConfirmationRequired(tabId, event.url))
+            }
+            is WebViewTabController.TabWebViewEvent.OAuthRedirectReceived -> {
+                _events.tryEmit(BrowserEvent.OAuthRedirectReceived(event.uri))
             }
         }
     }

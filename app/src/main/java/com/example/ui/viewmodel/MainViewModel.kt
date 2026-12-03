@@ -2,13 +2,20 @@ package com.example.ui.viewmodel
 
 import android.app.Application
 import android.content.Context
+import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.Uri
+import androidx.activity.result.ActivityResultLauncher
+import androidx.activity.result.IntentSenderRequest
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.AutoBrowserApp
+import com.example.auth.CustomTabsOAuthLauncher
+import com.example.auth.GoogleOAuthPolicyHelper
+import com.example.auth.GoogleServiceScope
+import com.example.auth.GoogleSignInUiState
 import com.example.automation.BackendAvailability
 import com.example.automation.BackendType
 import com.example.automation.PlaywrightFeasibilityReport
@@ -107,6 +114,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val resourceSnapshot: StateFlow<ResourceSnapshot> = container.sessionManager.resourceSnapshot
     val activeSessions: StateFlow<List<BrowserSession>> = container.sessionManager.sessions
     val pythonInitialized: StateFlow<Boolean> = container.pythonRuntime.isInitialized
+    val googleAuthState: StateFlow<GoogleSignInUiState> = container.googleAuthManager.uiState
+
+    private val _lastOAuthCallbackNotice = MutableStateFlow<String?>(null)
+    val lastOAuthCallbackNotice: StateFlow<String?> = _lastOAuthCallbackNotice.asStateFlow()
+
+    private val _pendingScopeRequest = MutableStateFlow<List<GoogleServiceScope>>(emptyList())
 
     private val _layoutMode = MutableStateFlow(WorkspaceLayoutMode.SPLIT)
     val layoutMode: StateFlow<WorkspaceLayoutMode> = _layoutMode.asStateFlow()
@@ -174,6 +187,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             container.tabManager.events.collect { evt ->
                 when (evt) {
                     is TabManager.BrowserEvent.Message -> _toastMessages.tryEmit(evt.text)
+                    is TabManager.BrowserEvent.OAuthRedirectReceived -> handleOAuthRedirectUri(evt.uri)
                     else -> _pendingBrowserEvent.value = evt
                 }
             }
@@ -217,6 +231,125 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun dismissPendingBrowserEvent() {
         _pendingBrowserEvent.value = null
+    }
+
+    fun openOAuthInCustomTab(activityContext: Context, url: String) {
+        _pendingBrowserEvent.value = null
+        val res = CustomTabsOAuthLauncher.launch(activityContext, url)
+        if (res.isFailure) {
+            _toastMessages.tryEmit("Unable to open Custom Tab: ${res.exceptionOrNull()?.message}")
+        }
+    }
+
+    fun handleOAuthRedirectUri(rawUri: String) {
+        val parsed = GoogleOAuthPolicyHelper.parseOAuthCallbackUri(rawUri) ?: return
+        val notice = if (parsed.isSuccess) {
+            "OAuth redirect returned safely to AutoBrowser Pro${if (parsed.hasCode) " (authorization code received; exchange via backend or PKCE client)." else "."}"
+        } else {
+            "OAuth redirect returned error: ${parsed.error}"
+        }
+        _lastOAuthCallbackNotice.value = notice
+        _toastMessages.tryEmit(notice)
+    }
+
+    fun dismissOAuthCallbackNotice() {
+        _lastOAuthCallbackNotice.value = null
+    }
+
+    // --- Official Google Credential Manager & AuthorizationClient ---
+    fun signInWithGoogle(activityContext: Context) {
+        viewModelScope.launch {
+            val res = container.googleAuthManager.signInWithGoogleButton(activityContext)
+            res.onSuccess { session ->
+                _toastMessages.tryEmit("Signed in as ${session.email}")
+            }
+        }
+    }
+
+    fun signInWithGoogleOneTap(activityContext: Context) {
+        viewModelScope.launch {
+            val res = container.googleAuthManager.signInWithOneTap(activityContext)
+            res.onSuccess { session ->
+                _toastMessages.tryEmit("Signed in as ${session.email}")
+            }
+        }
+    }
+
+    fun switchGoogleAccount(activityContext: Context) {
+        viewModelScope.launch {
+            val res = container.googleAuthManager.switchAccount(activityContext)
+            res.onSuccess { session ->
+                _toastMessages.tryEmit("Switched Google account to ${session.email}")
+            }
+        }
+    }
+
+    fun signOutGoogle() {
+        viewModelScope.launch {
+            container.googleAuthManager.signOut()
+            _toastMessages.tryEmit("Signed out of app Google account (WebView browsing sessions preserved)")
+        }
+    }
+
+    fun revokeGooglePermissions() {
+        viewModelScope.launch {
+            val res = container.googleAuthManager.revokePermissionsAndSignOut()
+            if (res.isSuccess) {
+                _toastMessages.tryEmit("Google permissions revoked & app session cleared")
+            } else {
+                _toastMessages.tryEmit("Local session cleared; remote revocation note: ${res.exceptionOrNull()?.message}")
+            }
+        }
+    }
+
+    fun requestGoogleServiceScope(
+        activityContext: Context,
+        scope: GoogleServiceScope,
+        resolutionLauncher: ActivityResultLauncher<IntentSenderRequest>
+    ) {
+        val scopes = listOf(scope)
+        _pendingScopeRequest.value = scopes
+        viewModelScope.launch {
+            val res = container.googleAuthManager.authorizeServiceScopes(activityContext, scopes, resolutionLauncher)
+            res.onSuccess { updated ->
+                if (updated.grantedScopes.contains(scope.scopeUri)) {
+                    container.googleAuthManager.persistUpdatedSession(updated)
+                    _toastMessages.tryEmit("Authorized ${scope.title}")
+                }
+            }
+        }
+    }
+
+    fun handleGoogleAuthorizationResult(data: Intent?) {
+        val requested = _pendingScopeRequest.value
+        if (requested.isEmpty()) return
+        viewModelScope.launch {
+            val res = container.googleAuthManager.handleAuthorizationIntentResult(data, requested)
+            res.onSuccess {
+                _toastMessages.tryEmit("Authorized ${requested.joinToString { s -> s.title }}")
+            }
+        }
+    }
+
+    fun clearGoogleAuthError() {
+        container.googleAuthManager.clearError()
+    }
+
+    fun updateGoogleWebClientId(clientId: String) {
+        viewModelScope.launch {
+            val trimmed = clientId.trim()
+            if (trimmed.isNotEmpty()) {
+                val valid = GoogleOAuthPolicyHelper.validateWebClientId(trimmed)
+                if (valid.isFailure) {
+                    _toastMessages.tryEmit(valid.exceptionOrNull()?.message ?: "Invalid Web Client ID")
+                    return@launch
+                }
+            }
+            container.settingsDataStore.updateGoogleWebClientId(trimmed)
+            _toastMessages.tryEmit(
+                if (trimmed.isEmpty()) "Google Web Client ID cleared" else "Google Web Client ID saved"
+            )
+        }
     }
 
     fun createNewTab(url: String = "https://example.com", isPrivate: Boolean = false) {

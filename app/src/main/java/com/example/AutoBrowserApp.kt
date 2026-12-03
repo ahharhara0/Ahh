@@ -1,6 +1,8 @@
 package com.example
 
 import android.app.Application
+import com.example.auth.GoogleAccountStore
+import com.example.auth.GoogleAuthManager
 import com.example.automation.AutomationEngine
 import com.example.automation.BackendType
 import com.example.automation.DefaultAutomationEngine
@@ -48,6 +50,17 @@ class AppContainer(context: Application) {
     val secretRepository: SecretRepository = SecretRepository(
         database.secretDao(),
         keystoreManager
+    )
+
+    val googleAccountStore: GoogleAccountStore = GoogleAccountStore(
+        keystoreManager = keystoreManager,
+        settingsDataStore = settingsDataStore
+    )
+
+    val googleAuthManager: GoogleAuthManager = GoogleAuthManager(
+        appContext = context,
+        accountStore = googleAccountStore,
+        settingsDataStore = settingsDataStore
     )
 
     val tabManager: TabManager = TabManager(
@@ -99,6 +112,7 @@ class AppContainer(context: Application) {
         appScope.launch {
             scriptRepository.seedDefaultsIfEmpty()
             taskManager.recoverOnStartup()
+            googleAuthManager.restoreSavedSession()
             val settings = settingsDataStore.settingsFlow.first()
             selectedBackend = when (settings.backend) {
                 BackendPreference.WEBVIEW -> BackendType.WEBVIEW

@@ -115,3 +115,34 @@ On every push to `main`/`master`, pull request, or manual **Run workflow** dispa
    - `RELEASE_STORE_PASSWORD`: Keystore password.
    - `RELEASE_KEY_PASSWORD`: Key password.
 
+---
+
+## 7. Google Sign-In & Official OAuth Setup (Google Cloud Console)
+
+AutoBrowser Pro uses **Android Credential Manager** (`GetSignInWithGoogleOption`, `GetGoogleIdOption`, `ClearCredentialStateRequest`), **Google Identity `AuthorizationClient`**, and **Chrome Custom Tabs (`androidx.browser`)** with strict policy compliance:
+
+- **Strict Session Separation**: Signing into AutoBrowser Pro with Google does **not** inject tokens or cookies into WebView, spoof the WebView User-Agent, or wipe existing WebView site cookies/LocalStorage on sign-in, account switching, or sign-out.
+- **No Client Secret in APK**: Only the public **Web Application Client ID** (`*.apps.googleusercontent.com`) is configured (either in Settings -> Google Account & OAuth or `app/src/main/res/values/strings.xml` -> `google_web_client_id`). Never embed an OAuth Client Secret in Android client code.
+- **WebView OAuth Protection**: Embedded WebView navigation to Google OAuth sign-in endpoints (`accounts.google.com/o/oauth2/...`, `/v3/signin`, `/ServiceLogin`) is intercepted and offered via official **Chrome Custom Tabs**, returning to the app via `com.aistudio.autobrowserpro.kxmpzq:/oauth2redirect`.
+
+### Step-by-Step Google Cloud Console Configuration
+
+1. Open [Google Cloud Console](https://console.cloud.google.com/) and create or select a project.
+2. Configure **Google Auth Platform / OAuth Consent Screen** (App name: `AutoBrowser Pro`, support email, and test users if in Testing mode).
+3. Extract your **SHA-1** and **SHA-256** signing fingerprints:
+   ```bash
+   # Debug keystore
+   keytool -list -v -keystore debug.keystore -alias androiddebugkey -storepass android -keypass android
+
+   # Release / Upload keystore
+   keytool -list -v -keystore path/to/upload-keystore.jks -alias upload
+   ```
+   *(If distributing via Google Play App Signing, also copy the App Signing Certificate SHA-1/SHA-256 from Play Console -> App integrity.)*
+4. Create **Credentials -> Create credentials -> OAuth client ID**:
+   - **Client 1 — Android**:
+     - Package name: `com.aistudio.autobrowserpro.kxmpzq`
+     - SHA-1 certificate fingerprint: *(from step 3 — create separate Android clients if needed for Debug vs Release)*
+   - **Client 2 — Web application** (required by Credential Manager as `serverClientId`):
+     - Copy the generated **Client ID** (`xxxxxxxx.apps.googleusercontent.com`) — **do NOT copy the Client Secret into the Android app**.
+5. Paste the Web Client ID in **AutoBrowser Pro -> Account icon -> Google Cloud OAuth Setup & Web Client ID -> Save Web Client ID** (or set `<string name="google_web_client_id" translatable="false">...</string>` in `app/src/main/res/values/strings.xml` before building).
+6. For incremental least-privilege scopes (`drive.readonly`, `gmail.readonly`, `youtube.readonly`), enable **Google Drive API**, **Gmail API**, and **YouTube Data API v3** in **APIs & Services -> Library** and authorize them individually in the Account sheet.

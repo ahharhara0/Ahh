@@ -54,6 +54,7 @@ import com.example.ui.components.BookmarksHistorySheet
 import com.example.ui.components.BrowserTopBar
 import com.example.ui.components.ConsolePane
 import com.example.ui.components.DocsAndExamplesSheet
+import com.example.ui.components.GoogleAccountSheet
 import com.example.ui.components.PlaywrightFeasibilityDialog
 import com.example.ui.components.PythonEditorPane
 import com.example.ui.components.SaveAsDialog
@@ -95,6 +96,8 @@ fun AutoBrowserMainScreen(
     val selectedTaskFilter by viewModel.selectedTaskIdFilter.collectAsStateWithLifecycle()
     val isOnline by viewModel.isOnline.collectAsStateWithLifecycle()
     val pendingBrowserEvent by viewModel.pendingBrowserEvent.collectAsStateWithLifecycle()
+    val googleAuthState by viewModel.googleAuthState.collectAsStateWithLifecycle()
+    val lastOAuthCallbackNotice by viewModel.lastOAuthCallbackNotice.collectAsStateWithLifecycle()
 
     val activeTab = tabs.firstOrNull { it.id == activeTabId }
     val isBookmarked = bookmarks.any { it.url == activeTab?.url }
@@ -117,6 +120,14 @@ fun AutoBrowserMainScreen(
     var docsInitialTab by remember { mutableIntStateOf(0) }
     var showSaveAsDialog by remember { mutableStateOf(false) }
     var showPlaywrightReport by remember { mutableStateOf(false) }
+    var showGoogleAccountSheet by remember { mutableStateOf(false) }
+
+    // Google Identity AuthorizationClient consent resolution launcher
+    val googleAuthResolutionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        viewModel.handleGoogleAuthorizationResult(result.data)
+    }
 
     // Notification Permission Launcher (Android 13+)
     val notifPermissionLauncher = rememberLauncherForActivityResult(
@@ -184,6 +195,7 @@ fun AutoBrowserMainScreen(
                     isBookmarked = isBookmarked,
                     isPanelVisible = layoutMode != WorkspaceLayoutMode.BROWSER_FULLSCREEN &&
                         layoutMode != WorkspaceLayoutMode.PANEL_HIDDEN,
+                    googleAuthState = googleAuthState,
                     onBack = viewModel::goBack,
                     onForward = viewModel::goForward,
                     onReload = viewModel::reload,
@@ -194,6 +206,7 @@ fun AutoBrowserMainScreen(
                     onToggleBookmark = viewModel::toggleBookmark,
                     onOpenBookmarksHistory = { showBookmarksSheet = true },
                     onOpenSettings = { showSettingsSheet = true },
+                    onOpenGoogleAccount = { showGoogleAccountSheet = true },
                     onTogglePanel = viewModel::togglePanelVisibility,
                     onOpenPlaywrightReport = { showPlaywrightReport = true }
                 )
@@ -425,6 +438,8 @@ fun AutoBrowserMainScreen(
             settings = settings,
             resourceSnapshot = resourceSnapshot,
             secretAliases = secretAliases,
+            googleAuthState = googleAuthState,
+            onOpenGoogleAccount = { showGoogleAccountSheet = true },
             onUpdateTheme = viewModel::updateTheme,
             onUpdateLanguage = viewModel::updateLanguage,
             onUpdateBackend = viewModel::updateBackend,
@@ -496,7 +511,64 @@ fun AutoBrowserMainScreen(
                 }
             )
         }
+        is TabManager.BrowserEvent.ExternalOAuthConfirmationRequired -> {
+            AlertDialog(
+                onDismissRequest = viewModel::dismissPendingBrowserEvent,
+                title = { Text("Open Google Sign-In in Custom Tab") },
+                text = {
+                    Text(
+                        "Google restricts signing in inside embedded WebViews. To comply with Google security policies without spoofing User-Agent or injecting cookies, open this authentication page in official Chrome Custom Tabs?\n\n${evt.url}"
+                    )
+                },
+                confirmButton = {
+                    Button(
+                        onClick = { viewModel.openOAuthInCustomTab(context, evt.url) },
+                        modifier = Modifier.testTag("open_oauth_custom_tab_confirm")
+                    ) {
+                        Text("Open Custom Tab")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = viewModel::dismissPendingBrowserEvent) { Text("Cancel") }
+                }
+            )
+        }
         else -> Unit
+    }
+
+    if (showGoogleAccountSheet) {
+        GoogleAccountSheet(
+            uiState = googleAuthState,
+            configuredWebClientId = settings.googleWebClientId,
+            onSignInWithGoogle = viewModel::signInWithGoogle,
+            onSignInOneTap = viewModel::signInWithGoogleOneTap,
+            onSwitchAccount = viewModel::switchGoogleAccount,
+            onSignOut = viewModel::signOutGoogle,
+            onRevokePermissions = viewModel::revokeGooglePermissions,
+            onRequestServiceScope = { ctx, scope ->
+                viewModel.requestGoogleServiceScope(ctx, scope, googleAuthResolutionLauncher)
+            },
+            onOpenCustomTabOAuth = { ctx, url -> viewModel.openOAuthInCustomTab(ctx, url) },
+            onSaveWebClientId = viewModel::updateGoogleWebClientId,
+            onClearError = viewModel::clearGoogleAuthError,
+            onDismiss = { showGoogleAccountSheet = false }
+        )
+    }
+
+    lastOAuthCallbackNotice?.let { notice ->
+        AlertDialog(
+            onDismissRequest = viewModel::dismissOAuthCallbackNotice,
+            title = { Text("OAuth Redirect Callback") },
+            text = { Text(notice) },
+            confirmButton = {
+                Button(
+                    onClick = viewModel::dismissOAuthCallbackNotice,
+                    modifier = Modifier.testTag("oauth_callback_notice_ok")
+                ) {
+                    Text("OK")
+                }
+            }
+        )
     }
 
     pendingCapabilityRequest?.let { req ->

@@ -24,6 +24,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
@@ -66,6 +67,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.R
+import com.example.auth.GoogleSignInUiState
 import com.example.browser.BrowserTab
 import com.example.browser.WebViewTabController
 import com.example.ui.theme.JetBrainsMonoFamily
@@ -77,6 +79,7 @@ fun BrowserTopBar(
     tabCount: Int,
     isBookmarked: Boolean,
     isPanelVisible: Boolean,
+    googleAuthState: GoogleSignInUiState = GoogleSignInUiState.SignedOut,
     onBack: () -> Unit,
     onForward: () -> Unit,
     onReload: () -> Unit,
@@ -87,6 +90,7 @@ fun BrowserTopBar(
     onToggleBookmark: () -> Unit,
     onOpenBookmarksHistory: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenGoogleAccount: () -> Unit = {},
     onTogglePanel: () -> Unit,
     onOpenPlaywrightReport: () -> Unit,
     modifier: Modifier = Modifier
@@ -270,6 +274,39 @@ fun BrowserTopBar(
                     )
                 }
 
+                IconButton(
+                    onClick = onOpenGoogleAccount,
+                    modifier = Modifier.testTag("google_account_button").size(40.dp)
+                ) {
+                    val activeSession = when (googleAuthState) {
+                        is GoogleSignInUiState.SignedIn -> googleAuthState.session
+                        is GoogleSignInUiState.Error -> googleAuthState.fallbackSession
+                        else -> null
+                    }
+                    if (activeSession != null) {
+                        Surface(
+                            shape = androidx.compose.foundation.shape.CircleShape,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(26.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(
+                                    text = activeSession.initials(),
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = MaterialTheme.colorScheme.onPrimary
+                                )
+                            }
+                        }
+                    } else {
+                        Icon(
+                            imageVector = Icons.Filled.AccountCircle,
+                            contentDescription = stringResource(R.string.cd_google_account),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                }
+
                 Box {
                     IconButton(
                         onClick = { menuExpanded = true },
@@ -307,6 +344,11 @@ fun BrowserTopBar(
                         DropdownMenuItem(
                             text = { Text(strings.engineReport) },
                             onClick = { menuExpanded = false; onOpenPlaywrightReport() }
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.cd_google_account)) },
+                            leadingIcon = { Icon(Icons.Filled.AccountCircle, contentDescription = null) },
+                            onClick = { menuExpanded = false; onOpenGoogleAccount() }
                         )
                         DropdownMenuItem(
                             text = { Text(strings.settings) },
