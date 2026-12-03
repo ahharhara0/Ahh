@@ -1,0 +1,13 @@
+<resources>
+    <string name="app_name">AutoBrowser Pro</string>
+    <string name="cd_back">رجوع</string>
+    <string name="cd_forward">تقدم</string>
+    <string name="cd_reload">تحديث</string>
+    <string name="cd_stop_loading">إيقاف التحميل</string>
+    <string name="cd_new_tab">تبويب جديد</string>
+    <string name="cd_tabs">التبويبات</string>
+    <string name="cd_bookmark">إشارة مرجعية</string>
+    <string name="cd_settings">إعدادات المتصفح</string>
+    <string name="cd_toggle_panel">إظهار أو إخفاء لوحة الأتمتة</string>
+    <string name="cd_emergency_stop">إيقاف طارئ لجميع المهام</string>
+</resources>

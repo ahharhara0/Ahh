@@ -1,0 +1,13 @@
+<resources>
+    <string name="app_name">AutoBrowser Pro</string>
+    <string name="cd_back">Back</string>
+    <string name="cd_forward">Forward</string>
+    <string name="cd_reload">Reload</string>
+    <string name="cd_stop_loading">Stop loading</string>
+    <string name="cd_new_tab">New tab</string>
+    <string name="cd_tabs">Tabs</string>
+    <string name="cd_bookmark">Bookmark</string>
+    <string name="cd_settings">Browser settings</string>
+    <string name="cd_toggle_panel">Toggle automation panel</string>
+    <string name="cd_emergency_stop">Emergency stop all tasks</string>
+</resources>
