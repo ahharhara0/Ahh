@@ -1,13 +1,18 @@
 package com.example.browser
 
 import android.content.Context
+import android.net.Uri
+import android.os.Message
 import android.webkit.CookieManager
+import android.webkit.JsPromptResult
+import android.webkit.JsResult
+import android.webkit.ValueCallback
 import android.webkit.WebStorage
+import android.webkit.WebView
 import androidx.webkit.Profile
 import androidx.webkit.ProfileStore
-import androidx.webkit.WebViewFeature
-import com.example.auth.GoogleOAuthPolicyHelper
 import com.example.security.UrlSecurityPolicy
+import com.example.sessions.InAppProfileManager
 import com.example.storage.BrowserRepository
 import com.example.storage.LogRepository
 import com.example.storage.SettingsDataStore
@@ -38,14 +43,28 @@ class TabManager(
     private val context: Context,
     private val browserRepository: BrowserRepository,
     private val logRepository: LogRepository,
-    private val settingsDataStore: SettingsDataStore
+    private val settingsDataStore: SettingsDataStore,
+    private val inAppProfileManager: InAppProfileManager
 ) : BrowserEngine {
 
     sealed class BrowserEvent {
         data class HttpConfirmationRequired(val tabId: String, val url: String, val reason: String) : BrowserEvent()
         data class DownloadConfirmationRequired(val url: String, val mimeType: String?, val userAgent: String?) : BrowserEvent()
-        data class ExternalOAuthConfirmationRequired(val tabId: String, val url: String) : BrowserEvent()
-        data class OAuthRedirectReceived(val uri: String) : BrowserEvent()
+        data class GoogleWebViewRestrictionNotice(val url: String) : BrowserEvent()
+        data class JsDialogRequested(
+            val tabId: String,
+            val type: WebViewTabController.JsDialogType,
+            val url: String,
+            val message: String,
+            val defaultValue: String?,
+            val jsResult: JsResult?,
+            val jsPromptResult: JsPromptResult?
+        ) : BrowserEvent()
+        data class FileChooserRequested(
+            val callback: ValueCallback<Array<Uri>>,
+            val allowMultiple: Boolean
+        ) : BrowserEvent()
+        data class FindMatchesUpdated(val activeOrdinal: Int, val totalMatches: Int) : BrowserEvent()
         data class Message(val text: String) : BrowserEvent()
     }
 
@@ -149,10 +168,11 @@ class TabManager(
         }
 
         val id = "tab_${UUID.randomUUID().toString().take(8)}"
+        val activeInAppProfileName = inAppProfileManager.activeProfile.value.webViewProfileName
         val resolvedProfile = when {
             profileName != Profile.DEFAULT_PROFILE_NAME -> profileName
             isPrivate -> "priv_$id"
-            else -> Profile.DEFAULT_PROFILE_NAME
+            else -> activeInAppProfileName
         }
         val profileIsolated = isMultiProfileSupported && resolvedProfile != Profile.DEFAULT_PROFILE_NAME
 
@@ -175,6 +195,18 @@ class TabManager(
             onOpenPopupUrl = { popupUrl ->
                 createTab(initialUrl = popupUrl, isPrivate = isPrivate, sessionId = sessionId, profileName = resolvedProfile, switchToTab = true)
             },
+            onOpenWindowTransport = { transport, resultMsg ->
+                createPopupWindowTab(
+                    isPrivate = isPrivate,
+                    sessionId = sessionId,
+                    profileName = resolvedProfile,
+                    transport = transport,
+                    resultMsg = resultMsg
+                )
+            },
+            onCloseWindowRequested = {
+                closeTabInternal(id, notifyTaskCancel = false)
+            },
             onDownloadRequested = { url, mime, ua ->
                 if (confirmSensitiveActions) {
                     _events.tryEmit(BrowserEvent.DownloadConfirmationRequired(url, mime, ua))
@@ -194,6 +226,30 @@ class TabManager(
         }
         persistTabsSnapshot()
         return tab
+    }
+
+    private fun createPopupWindowTab(
+        isPrivate: Boolean,
+        sessionId: String,
+        profileName: String,
+        transport: WebView.WebViewTransport,
+        resultMsg: Message
+    ) {
+        runCatching {
+            val popupTab = createTab(
+                initialUrl = "about:blank",
+                isPrivate = isPrivate,
+                sessionId = sessionId,
+                profileName = profileName,
+                switchToTab = true
+            )
+            val popupController = controllers[popupTab.id]
+            val popupWebView = popupController?.getOrCreateWebView()
+            if (popupWebView != null) {
+                transport.webView = popupWebView
+                resultMsg.sendToTarget()
+            }
+        }
     }
 
     override fun closeTab(tabId: String) {
@@ -233,10 +289,6 @@ class TabManager(
         val effectiveHttpsOnly = if (bypassHttpWarning) false else httpsOnlyEnabled
         when (val decision = UrlSecurityPolicy.evaluateNavigation(rawUrlOrQuery, effectiveHttpsOnly)) {
             is UrlSecurityPolicy.UrlDecision.Allowed -> {
-                if (GoogleOAuthPolicyHelper.isGoogleOAuthOrSignInUrl(decision.normalizedUrl)) {
-                    _events.tryEmit(BrowserEvent.ExternalOAuthConfirmationRequired(tabId, decision.normalizedUrl))
-                    return
-                }
                 _tabs.update { list ->
                     list.map {
                         if (it.id == tabId) {
@@ -310,6 +362,27 @@ class TabManager(
             browserRepository.clearHistory()
             _events.tryEmit(BrowserEvent.Message("Browsing data cleared."))
         }
+    }
+
+    fun flushAllCookies() {
+        controllers.values.forEach { it.flushCookies() }
+        inAppProfileManager.flushCookies()
+        persistTabsSnapshot()
+    }
+
+    fun findInActiveTab(query: String) {
+        val tabId = _activeTabId.value ?: return
+        controllers[tabId]?.findInPage(query)
+    }
+
+    fun findNextInActiveTab(forward: Boolean) {
+        val tabId = _activeTabId.value ?: return
+        controllers[tabId]?.findNextInPage(forward)
+    }
+
+    fun clearFindInActiveTab() {
+        val tabId = _activeTabId.value ?: return
+        controllers[tabId]?.clearFindInPage()
     }
 
     fun performDownload(url: String, mimeType: String?, userAgent: String?) {
@@ -448,14 +521,27 @@ class TabManager(
                     )
                 }
             }
-            is WebViewTabController.TabWebViewEvent.GoogleOAuthIntercepted -> {
-                _tabs.update { list ->
-                    list.map { if (it.id == tabId) it.copy(isLoading = false) else it }
-                }
-                _events.tryEmit(BrowserEvent.ExternalOAuthConfirmationRequired(tabId, event.url))
+            is WebViewTabController.TabWebViewEvent.GoogleWebViewRestrictionDetected -> {
+                _events.tryEmit(BrowserEvent.GoogleWebViewRestrictionNotice(event.url))
             }
-            is WebViewTabController.TabWebViewEvent.OAuthRedirectReceived -> {
-                _events.tryEmit(BrowserEvent.OAuthRedirectReceived(event.uri))
+            is WebViewTabController.TabWebViewEvent.JsDialogRequested -> {
+                _events.tryEmit(
+                    BrowserEvent.JsDialogRequested(
+                        tabId = tabId,
+                        type = event.type,
+                        url = event.url,
+                        message = event.message,
+                        defaultValue = event.defaultValue,
+                        jsResult = event.jsResult,
+                        jsPromptResult = event.jsPromptResult
+                    )
+                )
+            }
+            is WebViewTabController.TabWebViewEvent.FileChooserRequested -> {
+                _events.tryEmit(BrowserEvent.FileChooserRequested(event.callback, event.allowMultiple))
+            }
+            is WebViewTabController.TabWebViewEvent.FindMatchCount -> {
+                _events.tryEmit(BrowserEvent.FindMatchesUpdated(event.activeOrdinal, event.totalMatches))
             }
         }
     }

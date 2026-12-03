@@ -21,10 +21,12 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -48,13 +50,14 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.browser.TabManager
+import com.example.browser.WebViewTabController
 import com.example.taskmanager.TaskStatus
 import com.example.ui.components.AutomationPanelHeader
 import com.example.ui.components.BookmarksHistorySheet
 import com.example.ui.components.BrowserTopBar
 import com.example.ui.components.ConsolePane
 import com.example.ui.components.DocsAndExamplesSheet
-import com.example.ui.components.GoogleAccountSheet
+import com.example.ui.components.InAppSessionsSheet
 import com.example.ui.components.PlaywrightFeasibilityDialog
 import com.example.ui.components.PythonEditorPane
 import com.example.ui.components.SaveAsDialog
@@ -96,8 +99,12 @@ fun AutoBrowserMainScreen(
     val selectedTaskFilter by viewModel.selectedTaskIdFilter.collectAsStateWithLifecycle()
     val isOnline by viewModel.isOnline.collectAsStateWithLifecycle()
     val pendingBrowserEvent by viewModel.pendingBrowserEvent.collectAsStateWithLifecycle()
-    val googleAuthState by viewModel.googleAuthState.collectAsStateWithLifecycle()
-    val lastOAuthCallbackNotice by viewModel.lastOAuthCallbackNotice.collectAsStateWithLifecycle()
+    val inAppProfiles by viewModel.inAppProfiles.collectAsStateWithLifecycle()
+    val activeInAppProfile by viewModel.activeInAppProfile.collectAsStateWithLifecycle()
+    val domainSessions by viewModel.domainSessions.collectAsStateWithLifecycle()
+    val findInPageVisible by viewModel.findInPageVisible.collectAsStateWithLifecycle()
+    val findInPageQuery by viewModel.findInPageQuery.collectAsStateWithLifecycle()
+    val findMatchesInfo by viewModel.findMatchesInfo.collectAsStateWithLifecycle()
 
     val activeTab = tabs.firstOrNull { it.id == activeTabId }
     val isBookmarked = bookmarks.any { it.url == activeTab?.url }
@@ -120,14 +127,7 @@ fun AutoBrowserMainScreen(
     var docsInitialTab by remember { mutableIntStateOf(0) }
     var showSaveAsDialog by remember { mutableStateOf(false) }
     var showPlaywrightReport by remember { mutableStateOf(false) }
-    var showGoogleAccountSheet by remember { mutableStateOf(false) }
-
-    // Google Identity AuthorizationClient consent resolution launcher
-    val googleAuthResolutionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartIntentSenderForResult()
-    ) { result ->
-        viewModel.handleGoogleAuthorizationResult(result.data)
-    }
+    var showInAppSessionsSheet by remember { mutableStateOf(false) }
 
     // Notification Permission Launcher (Android 13+)
     val notifPermissionLauncher = rememberLauncherForActivityResult(
@@ -167,9 +167,34 @@ fun AutoBrowserMainScreen(
         contract = ActivityResultContracts.CreateDocument("application/json")
     ) { uri -> uri?.let { viewModel.exportConfigJson(it) } }
 
+    // WebView <input type="file"> SAF Launchers (Zero Storage Permissions)
+    val webFileUploadSingleLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri -> viewModel.handleFileChooserResult(listOfNotNull(uri)) }
+
+    val webFileUploadMultipleLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris -> viewModel.handleFileChooserResult(uris) }
+
+    LaunchedEffect(pendingBrowserEvent) {
+        val evt = pendingBrowserEvent
+        if (evt is TabManager.BrowserEvent.FileChooserRequested) {
+            runCatching {
+                if (evt.allowMultiple) {
+                    webFileUploadMultipleLauncher.launch(arrayOf("*/*"))
+                } else {
+                    webFileUploadSingleLauncher.launch(arrayOf("*/*"))
+                }
+            }.onFailure {
+                viewModel.handleFileChooserResult(emptyList())
+            }
+        }
+    }
+
     // Back Navigation handling
-    BackHandler(enabled = layoutMode != WorkspaceLayoutMode.SPLIT || activeTab?.canGoBack == true) {
+    BackHandler(enabled = findInPageVisible || layoutMode != WorkspaceLayoutMode.SPLIT || activeTab?.canGoBack == true) {
         when {
+            findInPageVisible -> viewModel.closeFindInPage()
             layoutMode == WorkspaceLayoutMode.EDITOR_FULLSCREEN ||
                 layoutMode == WorkspaceLayoutMode.BROWSER_FULLSCREEN -> {
                 viewModel.setLayoutMode(WorkspaceLayoutMode.SPLIT)
@@ -195,7 +220,10 @@ fun AutoBrowserMainScreen(
                     isBookmarked = isBookmarked,
                     isPanelVisible = layoutMode != WorkspaceLayoutMode.BROWSER_FULLSCREEN &&
                         layoutMode != WorkspaceLayoutMode.PANEL_HIDDEN,
-                    googleAuthState = googleAuthState,
+                    activeProfile = activeInAppProfile,
+                    findInPageVisible = findInPageVisible,
+                    findInPageQuery = findInPageQuery,
+                    findMatchesInfo = findMatchesInfo,
                     onBack = viewModel::goBack,
                     onForward = viewModel::goForward,
                     onReload = viewModel::reload,
@@ -206,7 +234,12 @@ fun AutoBrowserMainScreen(
                     onToggleBookmark = viewModel::toggleBookmark,
                     onOpenBookmarksHistory = { showBookmarksSheet = true },
                     onOpenSettings = { showSettingsSheet = true },
-                    onOpenGoogleAccount = { showGoogleAccountSheet = true },
+                    onOpenInAppSessions = { showInAppSessionsSheet = true },
+                    onOpenFindInPage = viewModel::openFindInPage,
+                    onFindQueryChanged = viewModel::updateFindInPageQuery,
+                    onFindNext = viewModel::findNextInPage,
+                    onCloseFindInPage = viewModel::closeFindInPage,
+                    onInspectPageToPython = viewModel::inspectActivePageToPythonScript,
                     onTogglePanel = viewModel::togglePanelVisibility,
                     onOpenPlaywrightReport = { showPlaywrightReport = true }
                 )
@@ -438,8 +471,8 @@ fun AutoBrowserMainScreen(
             settings = settings,
             resourceSnapshot = resourceSnapshot,
             secretAliases = secretAliases,
-            googleAuthState = googleAuthState,
-            onOpenGoogleAccount = { showGoogleAccountSheet = true },
+            activeInAppProfile = activeInAppProfile,
+            onOpenInAppSessions = { showInAppSessionsSheet = true },
             onUpdateTheme = viewModel::updateTheme,
             onUpdateLanguage = viewModel::updateLanguage,
             onUpdateBackend = viewModel::updateBackend,
@@ -511,63 +544,98 @@ fun AutoBrowserMainScreen(
                 }
             )
         }
-        is TabManager.BrowserEvent.ExternalOAuthConfirmationRequired -> {
+        is TabManager.BrowserEvent.GoogleWebViewRestrictionNotice -> {
             AlertDialog(
                 onDismissRequest = viewModel::dismissPendingBrowserEvent,
-                title = { Text("Open Google Sign-In in Custom Tab") },
+                title = { Text("Google Server WebView Policy") },
                 text = {
                     Text(
-                        "Google restricts signing in inside embedded WebViews. To comply with Google security policies without spoofing User-Agent or injecting cookies, open this authentication page in official Chrome Custom Tabs?\n\n${evt.url}"
+                        "Google servers (accounts.google.com) rejected sign-in inside embedded Android WebView (Error 403 disallowed_useragent). AutoBrowser Pro keeps all browsing inside the app and does not spoof User-Agent or capture Google passwords. Normal site logins inside WebView remain saved across all app tabs."
                     )
                 },
                 confirmButton = {
                     Button(
-                        onClick = { viewModel.openOAuthInCustomTab(context, evt.url) },
-                        modifier = Modifier.testTag("open_oauth_custom_tab_confirm")
+                        onClick = viewModel::dismissPendingBrowserEvent,
+                        modifier = Modifier.testTag("google_webview_notice_ok")
                     ) {
-                        Text("Open Custom Tab")
+                        Text("OK")
+                    }
+                }
+            )
+        }
+        is TabManager.BrowserEvent.JsDialogRequested -> {
+            var promptValue by remember(evt) { mutableStateOf(evt.defaultValue.orEmpty()) }
+            AlertDialog(
+                onDismissRequest = { viewModel.respondJsDialog(confirmed = false) },
+                title = {
+                    Text(
+                        when (evt.type) {
+                            WebViewTabController.JsDialogType.ALERT -> "Page Alert"
+                            WebViewTabController.JsDialogType.CONFIRM -> "Confirm Page Action"
+                            WebViewTabController.JsDialogType.PROMPT -> "Page Input Required"
+                        }
+                    )
+                },
+                text = {
+                    Column {
+                        if (evt.url.isNotBlank()) {
+                            Text(
+                                text = evt.url,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Spacer(Modifier.height(6.dp))
+                        }
+                        Text(evt.message)
+                        if (evt.type == WebViewTabController.JsDialogType.PROMPT) {
+                            Spacer(Modifier.height(8.dp))
+                            OutlinedTextField(
+                                value = promptValue,
+                                onValueChange = { promptValue = it },
+                                singleLine = true,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("js_dialog_prompt_input")
+                            )
+                        }
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        onClick = { viewModel.respondJsDialog(confirmed = true, promptInput = promptValue) },
+                        modifier = Modifier.testTag("js_dialog_confirm_button")
+                    ) {
+                        Text("OK")
                     }
                 },
                 dismissButton = {
-                    TextButton(onClick = viewModel::dismissPendingBrowserEvent) { Text("Cancel") }
+                    if (evt.type != WebViewTabController.JsDialogType.ALERT) {
+                        TextButton(
+                            onClick = { viewModel.respondJsDialog(confirmed = false) },
+                            modifier = Modifier.testTag("js_dialog_cancel_button")
+                        ) {
+                            Text("Cancel")
+                        }
+                    }
                 }
             )
         }
         else -> Unit
     }
 
-    if (showGoogleAccountSheet) {
-        GoogleAccountSheet(
-            uiState = googleAuthState,
-            configuredWebClientId = settings.googleWebClientId,
-            onSignInWithGoogle = viewModel::signInWithGoogle,
-            onSignInOneTap = viewModel::signInWithGoogleOneTap,
-            onSwitchAccount = viewModel::switchGoogleAccount,
-            onSignOut = viewModel::signOutGoogle,
-            onRevokePermissions = viewModel::revokeGooglePermissions,
-            onRequestServiceScope = { ctx, scope ->
-                viewModel.requestGoogleServiceScope(ctx, scope, googleAuthResolutionLauncher)
-            },
-            onOpenCustomTabOAuth = { ctx, url -> viewModel.openOAuthInCustomTab(ctx, url) },
-            onSaveWebClientId = viewModel::updateGoogleWebClientId,
-            onClearError = viewModel::clearGoogleAuthError,
-            onDismiss = { showGoogleAccountSheet = false }
-        )
-    }
-
-    lastOAuthCallbackNotice?.let { notice ->
-        AlertDialog(
-            onDismissRequest = viewModel::dismissOAuthCallbackNotice,
-            title = { Text("OAuth Redirect Callback") },
-            text = { Text(notice) },
-            confirmButton = {
-                Button(
-                    onClick = viewModel::dismissOAuthCallbackNotice,
-                    modifier = Modifier.testTag("oauth_callback_notice_ok")
-                ) {
-                    Text("OK")
-                }
-            }
+    if (showInAppSessionsSheet) {
+        InAppSessionsSheet(
+            profiles = inAppProfiles,
+            activeProfile = activeInAppProfile,
+            isMultiProfileSupported = resourceSnapshot.isMultiProfileSupported,
+            domainSessions = domainSessions,
+            onRefreshSessions = viewModel::refreshDomainSessions,
+            onSelectProfile = viewModel::selectInAppProfile,
+            onCreateProfile = viewModel::createInAppProfile,
+            onDeleteProfile = viewModel::deleteInAppProfile,
+            onOpenUrlInAppTab = viewModel::openUrlInAppTab,
+            onClearDomainCookies = viewModel::clearDomainCookies,
+            onDismiss = { showInAppSessionsSheet = false }
         )
     }
 
@@ -662,7 +730,8 @@ private fun AutomationWorkspacePanel(
                     onToggleIsolate = viewModel::setIsolateTaskSession,
                     onOpenDocs = onOpenDocs,
                     onOpenExamples = onOpenExamples,
-                    onScheduleRun = { viewModel.scheduleCurrentScript(1L) }
+                    onScheduleRun = { viewModel.scheduleCurrentScript(1L) },
+                    onInspectPage = viewModel::inspectActivePageToPythonScript
                 )
                 AutomationPanelTab.CONSOLE -> ConsolePane(
                     logs = logs,

@@ -2,28 +2,24 @@ package com.example.ui.viewmodel
 
 import android.app.Application
 import android.content.Context
-import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.Uri
-import androidx.activity.result.ActivityResultLauncher
-import androidx.activity.result.IntentSenderRequest
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.AutoBrowserApp
-import com.example.auth.CustomTabsOAuthLauncher
-import com.example.auth.GoogleOAuthPolicyHelper
-import com.example.auth.GoogleServiceScope
-import com.example.auth.GoogleSignInUiState
 import com.example.automation.BackendAvailability
 import com.example.automation.BackendType
+import com.example.automation.JsDomScripts
 import com.example.automation.PlaywrightFeasibilityReport
 import com.example.browser.BrowserTab
 import com.example.browser.TabManager
 import com.example.editor.PythonEditorTools
 import com.example.services.ScheduledTaskWorker
 import com.example.sessions.BrowserSession
+import com.example.sessions.DomainSessionStatus
+import com.example.sessions.InAppBrowserProfile
 import com.example.sessions.ResourceSnapshot
 import com.example.storage.AppSettings
 import com.example.storage.BackendPreference
@@ -114,12 +110,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val resourceSnapshot: StateFlow<ResourceSnapshot> = container.sessionManager.resourceSnapshot
     val activeSessions: StateFlow<List<BrowserSession>> = container.sessionManager.sessions
     val pythonInitialized: StateFlow<Boolean> = container.pythonRuntime.isInitialized
-    val googleAuthState: StateFlow<GoogleSignInUiState> = container.googleAuthManager.uiState
+    val inAppProfiles: StateFlow<List<InAppBrowserProfile>> = container.inAppProfileManager.profiles
+    val activeInAppProfile: StateFlow<InAppBrowserProfile> = container.inAppProfileManager.activeProfile
 
-    private val _lastOAuthCallbackNotice = MutableStateFlow<String?>(null)
-    val lastOAuthCallbackNotice: StateFlow<String?> = _lastOAuthCallbackNotice.asStateFlow()
-
-    private val _pendingScopeRequest = MutableStateFlow<List<GoogleServiceScope>>(emptyList())
+    private val _domainSessions = MutableStateFlow<List<DomainSessionStatus>>(emptyList())
+    val domainSessions: StateFlow<List<DomainSessionStatus>> = _domainSessions.asStateFlow()
 
     private val _layoutMode = MutableStateFlow(WorkspaceLayoutMode.SPLIT)
     val layoutMode: StateFlow<WorkspaceLayoutMode> = _layoutMode.asStateFlow()
@@ -144,6 +139,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _pendingBrowserEvent = MutableStateFlow<TabManager.BrowserEvent?>(null)
     val pendingBrowserEvent: StateFlow<TabManager.BrowserEvent?> = _pendingBrowserEvent.asStateFlow()
+
+    private val _findInPageVisible = MutableStateFlow(false)
+    val findInPageVisible: StateFlow<Boolean> = _findInPageVisible.asStateFlow()
+
+    private val _findInPageQuery = MutableStateFlow("")
+    val findInPageQuery: StateFlow<String> = _findInPageQuery.asStateFlow()
+
+    private val _findMatchesInfo = MutableStateFlow(0 to 0)
+    val findMatchesInfo: StateFlow<Pair<Int, Int>> = _findMatchesInfo.asStateFlow()
 
     private val _toastMessages = MutableSharedFlow<String>(extraBufferCapacity = 16)
     val toastMessages: SharedFlow<String> = _toastMessages.asSharedFlow()
@@ -187,10 +191,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             container.tabManager.events.collect { evt ->
                 when (evt) {
                     is TabManager.BrowserEvent.Message -> _toastMessages.tryEmit(evt.text)
-                    is TabManager.BrowserEvent.OAuthRedirectReceived -> handleOAuthRedirectUri(evt.uri)
-                    else -> _pendingBrowserEvent.value = evt
+                    is TabManager.BrowserEvent.FindMatchesUpdated -> {
+                        _findMatchesInfo.value = evt.activeOrdinal to evt.totalMatches
+                    }
+                    else -> {
+                        releaseUnresolvedPendingEvent(_pendingBrowserEvent.value)
+                        _pendingBrowserEvent.value = evt
+                    }
                 }
             }
+        }
+    }
+
+    private fun releaseUnresolvedPendingEvent(previous: TabManager.BrowserEvent?) {
+        when (previous) {
+            is TabManager.BrowserEvent.JsDialogRequested -> {
+                runCatching { previous.jsPromptResult?.cancel() ?: previous.jsResult?.cancel() }
+            }
+            is TabManager.BrowserEvent.FileChooserRequested -> {
+                runCatching { previous.callback.onReceiveValue(null) }
+            }
+            else -> Unit
         }
     }
 
@@ -229,127 +250,164 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         container.tabManager.performDownload(url, mimeType, userAgent)
     }
 
+    fun respondJsDialog(confirmed: Boolean, promptInput: String? = null) {
+        val evt = _pendingBrowserEvent.value as? TabManager.BrowserEvent.JsDialogRequested
+        _pendingBrowserEvent.value = null
+        if (evt != null) {
+            runCatching {
+                when {
+                    evt.jsPromptResult != null -> {
+                        if (confirmed) evt.jsPromptResult.confirm(promptInput.orEmpty())
+                        else evt.jsPromptResult.cancel()
+                    }
+                    confirmed -> evt.jsResult?.confirm()
+                    else -> evt.jsResult?.cancel()
+                }
+            }
+        }
+    }
+
+    fun handleFileChooserResult(uris: List<Uri>) {
+        val evt = _pendingBrowserEvent.value as? TabManager.BrowserEvent.FileChooserRequested
+        _pendingBrowserEvent.value = null
+        if (evt != null) {
+            runCatching {
+                evt.callback.onReceiveValue(if (uris.isEmpty()) null else uris.toTypedArray())
+            }
+        }
+    }
+
     fun dismissPendingBrowserEvent() {
+        releaseUnresolvedPendingEvent(_pendingBrowserEvent.value)
         _pendingBrowserEvent.value = null
     }
 
-    fun openOAuthInCustomTab(activityContext: Context, url: String) {
-        _pendingBrowserEvent.value = null
-        val res = CustomTabsOAuthLauncher.launch(activityContext, url)
-        if (res.isFailure) {
-            _toastMessages.tryEmit("Unable to open Custom Tab: ${res.exceptionOrNull()?.message}")
-        }
+    fun openFindInPage() {
+        _findInPageVisible.value = true
     }
 
-    fun handleOAuthRedirectUri(rawUri: String) {
-        val parsed = GoogleOAuthPolicyHelper.parseOAuthCallbackUri(rawUri) ?: return
-        val notice = if (parsed.isSuccess) {
-            "OAuth redirect returned safely to AutoBrowser Pro${if (parsed.hasCode) " (authorization code received; exchange via backend or PKCE client)." else "."}"
-        } else {
-            "OAuth redirect returned error: ${parsed.error}"
-        }
-        _lastOAuthCallbackNotice.value = notice
-        _toastMessages.tryEmit(notice)
+    fun closeFindInPage() {
+        _findInPageVisible.value = false
+        _findInPageQuery.value = ""
+        _findMatchesInfo.value = 0 to 0
+        container.tabManager.clearFindInActiveTab()
     }
 
-    fun dismissOAuthCallbackNotice() {
-        _lastOAuthCallbackNotice.value = null
+    fun updateFindInPageQuery(query: String) {
+        _findInPageQuery.value = query
+        container.tabManager.findInActiveTab(query)
     }
 
-    // --- Official Google Credential Manager & AuthorizationClient ---
-    fun signInWithGoogle(activityContext: Context) {
+    fun findNextInPage(forward: Boolean) {
+        container.tabManager.findNextInActiveTab(forward)
+    }
+
+    fun inspectActivePageToPythonScript() {
+        val tabId = activeTabId.value ?: return
+        val controller = container.tabManager.getController(tabId) ?: return
         viewModelScope.launch {
-            val res = container.googleAuthManager.signInWithGoogleButton(activityContext)
-            res.onSuccess { session ->
-                _toastMessages.tryEmit("Signed in as ${session.email}")
-            }
-        }
-    }
-
-    fun signInWithGoogleOneTap(activityContext: Context) {
-        viewModelScope.launch {
-            val res = container.googleAuthManager.signInWithOneTap(activityContext)
-            res.onSuccess { session ->
-                _toastMessages.tryEmit("Signed in as ${session.email}")
-            }
-        }
-    }
-
-    fun switchGoogleAccount(activityContext: Context) {
-        viewModelScope.launch {
-            val res = container.googleAuthManager.switchAccount(activityContext)
-            res.onSuccess { session ->
-                _toastMessages.tryEmit("Switched Google account to ${session.email}")
-            }
-        }
-    }
-
-    fun signOutGoogle() {
-        viewModelScope.launch {
-            container.googleAuthManager.signOut()
-            _toastMessages.tryEmit("Signed out of app Google account (WebView browsing sessions preserved)")
-        }
-    }
-
-    fun revokeGooglePermissions() {
-        viewModelScope.launch {
-            val res = container.googleAuthManager.revokePermissionsAndSignOut()
-            if (res.isSuccess) {
-                _toastMessages.tryEmit("Google permissions revoked & app session cleared")
-            } else {
-                _toastMessages.tryEmit("Local session cleared; remote revocation note: ${res.exceptionOrNull()?.message}")
-            }
-        }
-    }
-
-    fun requestGoogleServiceScope(
-        activityContext: Context,
-        scope: GoogleServiceScope,
-        resolutionLauncher: ActivityResultLauncher<IntentSenderRequest>
-    ) {
-        val scopes = listOf(scope)
-        _pendingScopeRequest.value = scopes
-        viewModelScope.launch {
-            val res = container.googleAuthManager.authorizeServiceScopes(activityContext, scopes, resolutionLauncher)
-            res.onSuccess { updated ->
-                if (updated.grantedScopes.contains(scope.scopeUri)) {
-                    container.googleAuthManager.persistUpdatedSession(updated)
-                    _toastMessages.tryEmit("Authorized ${scope.title}")
+            runCatching {
+                val raw = controller.evaluateJs(JsDomScripts.inspectInteractiveElements())
+                val generated = PythonEditorTools.generateAutomationScriptFromInspection(raw)
+                val cur = _editorState.value
+                if (cur.isDirty && cur.code.isNotBlank()) {
+                    saveCurrentScript(silent = true)
                 }
-            }
-        }
-    }
-
-    fun handleGoogleAuthorizationResult(data: Intent?) {
-        val requested = _pendingScopeRequest.value
-        if (requested.isEmpty()) return
-        viewModelScope.launch {
-            val res = container.googleAuthManager.handleAuthorizationIntentResult(data, requested)
-            res.onSuccess {
-                _toastMessages.tryEmit("Authorized ${requested.joinToString { s -> s.title }}")
-            }
-        }
-    }
-
-    fun clearGoogleAuthError() {
-        container.googleAuthManager.clearError()
-    }
-
-    fun updateGoogleWebClientId(clientId: String) {
-        viewModelScope.launch {
-            val trimmed = clientId.trim()
-            if (trimmed.isNotEmpty()) {
-                val valid = GoogleOAuthPolicyHelper.validateWebClientId(trimmed)
-                if (valid.isFailure) {
-                    _toastMessages.tryEmit(valid.exceptionOrNull()?.message ?: "Invalid Web Client ID")
-                    return@launch
+                val activeUrl = tabs.value.firstOrNull { it.id == tabId }?.url.orEmpty()
+                val host = runCatching { Uri.parse(activeUrl).host }
+                    .getOrNull()
+                    ?.replace(".", "_")
+                    ?.take(24)
+                    ?.takeIf { it.isNotBlank() }
+                    ?: "page"
+                _editorState.value = EditorUiState(
+                    scriptId = "inspect_${UUID.randomUUID().toString().take(8)}",
+                    scriptName = "automate_${host}.py",
+                    folder = "Generated",
+                    code = generated,
+                    isDirty = true
+                )
+                _activePanelTab.value = AutomationPanelTab.EDITOR
+                if (_layoutMode.value == WorkspaceLayoutMode.BROWSER_FULLSCREEN ||
+                    _layoutMode.value == WorkspaceLayoutMode.PANEL_HIDDEN
+                ) {
+                    _layoutMode.value = WorkspaceLayoutMode.SPLIT
                 }
+                _toastMessages.tryEmit("Generated Python script from active browser page")
+            }.onFailure { err ->
+                _toastMessages.tryEmit("Page inspect failed: ${err.message}")
             }
-            container.settingsDataStore.updateGoogleWebClientId(trimmed)
-            _toastMessages.tryEmit(
-                if (trimmed.isEmpty()) "Google Web Client ID cleared" else "Google Web Client ID saved"
-            )
         }
+    }
+
+    // --- In-App Sessions & Profiles (100% inside the app, no external Android pages) ---
+    fun flushInAppCookies() {
+        container.tabManager.flushAllCookies()
+    }
+
+    fun refreshDomainSessions() {
+        viewModelScope.launch(Dispatchers.Main) {
+            val urls = buildList {
+                tabs.value.forEach { add(it.url) }
+                bookmarks.value.forEach { add(it.url) }
+                history.value.take(30).forEach { add(it.url) }
+            }
+            _domainSessions.value = container.inAppProfileManager.inspectSavedDomainSessions(urls)
+        }
+    }
+
+    fun createInAppProfile(name: String) {
+        viewModelScope.launch {
+            val res = container.inAppProfileManager.createProfile(name)
+            res.onSuccess { created ->
+                _toastMessages.tryEmit("Created & activated in-app profile '${created.displayName}'")
+                refreshDomainSessions()
+            }.onFailure { err ->
+                _toastMessages.tryEmit(err.message ?: "Unable to create profile")
+            }
+        }
+    }
+
+    fun selectInAppProfile(profileId: String, openNewTabWithProfile: Boolean = false) {
+        viewModelScope.launch {
+            val selected = container.inAppProfileManager.selectProfile(profileId)
+            if (openNewTabWithProfile) {
+                container.tabManager.createTab(
+                    initialUrl = activeTabId.value?.let { id -> tabs.value.firstOrNull { it.id == id }?.url }
+                        ?: "https://example.com",
+                    profileName = selected.webViewProfileName,
+                    switchToTab = true
+                )
+            }
+            _toastMessages.tryEmit("Active in-app profile: ${selected.displayName}")
+            refreshDomainSessions()
+        }
+    }
+
+    fun deleteInAppProfile(profileId: String) {
+        viewModelScope.launch {
+            if (container.inAppProfileManager.deleteProfile(profileId)) {
+                _toastMessages.tryEmit("Deleted custom in-app profile")
+                refreshDomainSessions()
+            }
+        }
+    }
+
+    fun clearDomainCookies(originUrl: String) {
+        viewModelScope.launch(Dispatchers.Main) {
+            container.inAppProfileManager.clearDomainCookies(originUrl)
+            _toastMessages.tryEmit("Cleared saved cookies for $originUrl")
+            refreshDomainSessions()
+        }
+    }
+
+    fun openUrlInAppTab(rawUrl: String) {
+        container.tabManager.createTab(
+            initialUrl = rawUrl,
+            isPrivate = false,
+            profileName = container.inAppProfileManager.activeProfile.value.webViewProfileName,
+            switchToTab = true
+        )
     }
 
     fun createNewTab(url: String = "https://example.com", isPrivate: Boolean = false) {

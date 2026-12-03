@@ -1,8 +1,6 @@
 package com.example
 
 import android.app.Application
-import com.example.auth.GoogleAccountStore
-import com.example.auth.GoogleAuthManager
 import com.example.automation.AutomationEngine
 import com.example.automation.BackendType
 import com.example.automation.DefaultAutomationEngine
@@ -14,6 +12,7 @@ import com.example.pythonruntime.PythonRuntimeManager
 import com.example.security.KeystoreManager
 import com.example.services.AutomationForegroundService
 import com.example.sessions.BrowserSessionManager
+import com.example.sessions.InAppProfileManager
 import com.example.storage.AppDatabase
 import com.example.storage.BackendPreference
 import com.example.storage.BrowserRepository
@@ -52,14 +51,7 @@ class AppContainer(context: Application) {
         keystoreManager
     )
 
-    val googleAccountStore: GoogleAccountStore = GoogleAccountStore(
-        keystoreManager = keystoreManager,
-        settingsDataStore = settingsDataStore
-    )
-
-    val googleAuthManager: GoogleAuthManager = GoogleAuthManager(
-        appContext = context,
-        accountStore = googleAccountStore,
+    val inAppProfileManager: InAppProfileManager = InAppProfileManager(
         settingsDataStore = settingsDataStore
     )
 
@@ -67,7 +59,8 @@ class AppContainer(context: Application) {
         context = context,
         browserRepository = browserRepository,
         logRepository = logRepository,
-        settingsDataStore = settingsDataStore
+        settingsDataStore = settingsDataStore,
+        inAppProfileManager = inAppProfileManager
     )
 
     val sessionManager: BrowserSessionManager = BrowserSessionManager(
@@ -112,7 +105,6 @@ class AppContainer(context: Application) {
         appScope.launch {
             scriptRepository.seedDefaultsIfEmpty()
             taskManager.recoverOnStartup()
-            googleAuthManager.restoreSavedSession()
             val settings = settingsDataStore.settingsFlow.first()
             selectedBackend = when (settings.backend) {
                 BackendPreference.WEBVIEW -> BackendType.WEBVIEW

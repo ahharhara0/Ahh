@@ -42,7 +42,9 @@ data class AppStrings(
     val noLogsYet: String,
     val noTasksYet: String,
     val batchDemo20: String,
-    val engineReport: String
+    val engineReport: String,
+    val findInPage: String,
+    val inspectPageToPython: String
 )
 
 val EnglishStrings = AppStrings(
@@ -85,7 +87,9 @@ val EnglishStrings = AppStrings(
     noLogsYet = "Console is empty. Run a Python script to see live output and DOM results.",
     noTasksYet = "No automation tasks queued yet. Tap Run to execute the active script.",
     batchDemo20 = "Queue Batch (20)",
-    engineReport = "Playwright Report"
+    engineReport = "Playwright Report",
+    findInPage = "Find in Page",
+    inspectPageToPython = "Inspect Page -> Python"
 )
 
 val ArabicStrings = AppStrings(
@@ -128,7 +132,9 @@ val ArabicStrings = AppStrings(
     noLogsYet = "السجل فارغ. شغّل سكربت Python لمشاهدة المخرجات ونتائج الأتمتة مباشرة.",
     noTasksYet = "لا توجد مهام في قائمة الانتظار. اضغط تشغيل لتنفيذ السكربت الحالي.",
     batchDemo20 = "اختبار 20 مهمة",
-    engineReport = "تقرير Playwright"
+    engineReport = "تقرير Playwright",
+    findInPage = "بحث في الصفحة",
+    inspectPageToPython = "فحص الصفحة ← بايثون"
 )
 
 val LocalAppStrings = staticCompositionLocalOf { EnglishStrings }

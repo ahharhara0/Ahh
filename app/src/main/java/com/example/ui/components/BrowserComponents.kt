@@ -26,13 +26,17 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Code
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.DropdownMenu
@@ -67,9 +71,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.R
-import com.example.auth.GoogleSignInUiState
 import com.example.browser.BrowserTab
 import com.example.browser.WebViewTabController
+import com.example.sessions.InAppBrowserProfile
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalAppStrings
 
@@ -79,7 +83,10 @@ fun BrowserTopBar(
     tabCount: Int,
     isBookmarked: Boolean,
     isPanelVisible: Boolean,
-    googleAuthState: GoogleSignInUiState = GoogleSignInUiState.SignedOut,
+    activeProfile: InAppBrowserProfile? = null,
+    findInPageVisible: Boolean = false,
+    findInPageQuery: String = "",
+    findMatchesInfo: Pair<Int, Int> = 0 to 0,
     onBack: () -> Unit,
     onForward: () -> Unit,
     onReload: () -> Unit,
@@ -90,7 +97,12 @@ fun BrowserTopBar(
     onToggleBookmark: () -> Unit,
     onOpenBookmarksHistory: () -> Unit,
     onOpenSettings: () -> Unit,
-    onOpenGoogleAccount: () -> Unit = {},
+    onOpenInAppSessions: () -> Unit = {},
+    onOpenFindInPage: () -> Unit = {},
+    onFindQueryChanged: (String) -> Unit = {},
+    onFindNext: (Boolean) -> Unit = {},
+    onCloseFindInPage: () -> Unit = {},
+    onInspectPageToPython: () -> Unit = {},
     onTogglePanel: () -> Unit,
     onOpenPlaywrightReport: () -> Unit,
     modifier: Modifier = Modifier
@@ -275,15 +287,10 @@ fun BrowserTopBar(
                 }
 
                 IconButton(
-                    onClick = onOpenGoogleAccount,
-                    modifier = Modifier.testTag("google_account_button").size(40.dp)
+                    onClick = onOpenInAppSessions,
+                    modifier = Modifier.testTag("in_app_sessions_button").size(40.dp)
                 ) {
-                    val activeSession = when (googleAuthState) {
-                        is GoogleSignInUiState.SignedIn -> googleAuthState.session
-                        is GoogleSignInUiState.Error -> googleAuthState.fallbackSession
-                        else -> null
-                    }
-                    if (activeSession != null) {
+                    if (activeProfile != null && !activeProfile.isBuiltIn) {
                         Surface(
                             shape = androidx.compose.foundation.shape.CircleShape,
                             color = MaterialTheme.colorScheme.primary,
@@ -291,7 +298,7 @@ fun BrowserTopBar(
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Text(
-                                    text = activeSession.initials(),
+                                    text = activeProfile.displayName.take(2).uppercase(),
                                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                                     color = MaterialTheme.colorScheme.onPrimary
                                 )
@@ -300,7 +307,7 @@ fun BrowserTopBar(
                     } else {
                         Icon(
                             imageVector = Icons.Filled.AccountCircle,
-                            contentDescription = stringResource(R.string.cd_google_account),
+                            contentDescription = stringResource(R.string.cd_in_app_sessions),
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(22.dp)
                         )
@@ -338,6 +345,16 @@ fun BrowserTopBar(
                             onClick = { menuExpanded = false; onToggleBookmark() }
                         )
                         DropdownMenuItem(
+                            text = { Text(strings.findInPage) },
+                            leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                            onClick = { menuExpanded = false; onOpenFindInPage() }
+                        )
+                        DropdownMenuItem(
+                            text = { Text(strings.inspectPageToPython) },
+                            leadingIcon = { Icon(Icons.Filled.AutoFixHigh, contentDescription = null) },
+                            onClick = { menuExpanded = false; onInspectPageToPython() }
+                        )
+                        DropdownMenuItem(
                             text = { Text(strings.bookmarksAndHistory) },
                             onClick = { menuExpanded = false; onOpenBookmarksHistory() }
                         )
@@ -346,14 +363,84 @@ fun BrowserTopBar(
                             onClick = { menuExpanded = false; onOpenPlaywrightReport() }
                         )
                         DropdownMenuItem(
-                            text = { Text(stringResource(R.string.cd_google_account)) },
+                            text = { Text(stringResource(R.string.cd_in_app_sessions)) },
                             leadingIcon = { Icon(Icons.Filled.AccountCircle, contentDescription = null) },
-                            onClick = { menuExpanded = false; onOpenGoogleAccount() }
+                            onClick = { menuExpanded = false; onOpenInAppSessions() }
                         )
                         DropdownMenuItem(
                             text = { Text(strings.settings) },
                             onClick = { menuExpanded = false; onOpenSettings() }
                         )
+                    }
+                }
+            }
+
+            AnimatedVisibility(visible = findInPageVisible) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.surfaceContainer)
+                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Search,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    BasicTextField(
+                        value = findInPageQuery,
+                        onValueChange = onFindQueryChanged,
+                        singleLine = true,
+                        textStyle = TextStyle(
+                            color = MaterialTheme.colorScheme.onSurface,
+                            fontFamily = JetBrainsMonoFamily,
+                            fontSize = 12.sp
+                        ),
+                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                        decorationBox = { inner ->
+                            Box(contentAlignment = Alignment.CenterStart) {
+                                if (findInPageQuery.isEmpty()) {
+                                    Text(
+                                        text = strings.findInPage,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                inner()
+                            }
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("find_in_page_input")
+                    )
+                    val (activeMatch, totalMatches) = findMatchesInfo
+                    Text(
+                        text = if (totalMatches > 0) "${activeMatch + 1}/$totalMatches" else "0/0",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    IconButton(
+                        onClick = { onFindNext(false) },
+                        enabled = totalMatches > 0,
+                        modifier = Modifier.testTag("find_prev_button").size(34.dp)
+                    ) {
+                        Icon(Icons.Filled.KeyboardArrowUp, contentDescription = "Previous match", modifier = Modifier.size(18.dp))
+                    }
+                    IconButton(
+                        onClick = { onFindNext(true) },
+                        enabled = totalMatches > 0,
+                        modifier = Modifier.testTag("find_next_button").size(34.dp)
+                    ) {
+                        Icon(Icons.Filled.KeyboardArrowDown, contentDescription = "Next match", modifier = Modifier.size(18.dp))
+                    }
+                    IconButton(
+                        onClick = onCloseFindInPage,
+                        modifier = Modifier.testTag("find_close_button").size(34.dp)
+                    ) {
+                        Icon(Icons.Filled.Close, contentDescription = "Close find", modifier = Modifier.size(18.dp))
                     }
                 }
             }

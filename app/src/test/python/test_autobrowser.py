@@ -63,6 +63,46 @@ class _MockBridge:
         self.calls.append(("textContent", tab_id, selector, index, timeout_ms))
         return json.dumps({"ok": True, "value": "Hello"})
 
+    def newPage(self) -> str:
+        self.calls.append(("newPage",))
+        return json.dumps({"ok": True, "value": "tab_2"})
+
+    def newPageWithOptions(self, url: str, active: bool) -> str:
+        self.calls.append(("newPageWithOptions", url, active))
+        return json.dumps({"ok": True, "value": "tab_2"})
+
+    def activePage(self) -> str:
+        self.calls.append(("activePage",))
+        return json.dumps({"ok": True, "value": "tab_1"})
+
+    def switchToPage(self, tab_id: str) -> str:
+        self.calls.append(("switchToPage", tab_id))
+        return json.dumps({"ok": True, "value": True})
+
+    def pressKey(self, tab_id: str, selector: str, index: int, key: str, timeout_ms: int) -> str:
+        self.calls.append(("pressKey", tab_id, selector, index, key, timeout_ms))
+        return json.dumps({"ok": True, "value": True})
+
+    def hover(self, tab_id: str, selector: str, index: int, timeout_ms: int) -> str:
+        self.calls.append(("hover", tab_id, selector, index, timeout_ms))
+        return json.dumps({"ok": True, "value": True})
+
+    def clearInput(self, tab_id: str, selector: str, index: int, timeout_ms: int) -> str:
+        self.calls.append(("clearInput", tab_id, selector, index, timeout_ms))
+        return json.dumps({"ok": True, "value": True})
+
+    def waitForUrl(self, tab_id: str, pattern: str, timeout_ms: int) -> str:
+        self.calls.append(("waitForUrl", tab_id, pattern, timeout_ms))
+        return json.dumps({"ok": True, "value": "https://example.com/dashboard"})
+
+    def extractTables(self, tab_id: str) -> str:
+        self.calls.append(("extractTables", tab_id))
+        return json.dumps({"ok": True, "value": [[["ColA", "ColB"], ["1", "2"]]]})
+
+    def getLocalStorage(self, tab_id: str) -> str:
+        self.calls.append(("getLocalStorage", tab_id))
+        return json.dumps({"ok": True, "value": {"theme": "dark"}})
+
     def sleepMs(self, ms: int) -> None:
         self.calls.append(("sleepMs", ms))
 
@@ -108,6 +148,41 @@ class AutoBrowserPythonTests(unittest.TestCase):
         self.assertEqual(res["status"], "FAILED")
         self.assertEqual(res["lineNumber"], 2)
         self.assertIn("sync_playwright", res["message"])
+
+    def test_full_browser_multi_tab_keyboard_hover_tables_and_local_storage(self):
+        bridge = _MockBridge()
+        code = (
+            'active = browser.active_page()\n'
+            'tab2 = browser.new_page("https://example.com/login", active=True)\n'
+            'tab2.locator("input#email").clear()\n'
+            'tab2.locator("input#email").fill("user@example.com")\n'
+            'tab2.locator("input#email").press("Enter")\n'
+            'tab2.locator(".menu").hover()\n'
+            'url = tab2.wait_for_url("dashboard")\n'
+            'tables = tab2.extract_tables()\n'
+            'ls = tab2.local_storage()\n'
+            'active.bring_to_front()\n'
+            'print(url, tables[0][1][0], ls["theme"])\n'
+        )
+        res = json.loads(run_user_script("t5", "full_browser.py", code, bridge, "tab_1", 10_000))
+        self.assertEqual(res["status"], "COMPLETED")
+        op_names = [c[0] for c in bridge.calls]
+        self.assertEqual(
+            op_names,
+            [
+                "activePage",
+                "newPageWithOptions",
+                "clearInput",
+                "fill",
+                "pressKey",
+                "hover",
+                "waitForUrl",
+                "extractTables",
+                "getLocalStorage",
+                "switchToPage",
+            ],
+        )
+        self.assertIn(("OUTPUT", "https://example.com/dashboard 1 dark"), bridge.logs)
 
 
 if __name__ == "__main__":

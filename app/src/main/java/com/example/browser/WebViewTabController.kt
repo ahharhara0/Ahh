@@ -14,8 +14,11 @@ import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.webkit.JsPromptResult
+import android.webkit.JsResult
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.SslErrorHandler
+import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -26,7 +29,6 @@ import androidx.webkit.Profile
 import androidx.webkit.ProfileStore
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
-import com.example.auth.GoogleOAuthPolicyHelper
 import com.example.security.UrlSecurityPolicy
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -40,10 +42,10 @@ import kotlin.coroutines.resume
 
 /**
  * Wraps a single Android WebView instance for one BrowserTab, supporting:
- * - Multi-Profile session isolation via androidx.webkit ProfileStore (when supported)
- * - Renderer process termination recovery (onRenderProcessGone)
- * - Strict TLS verification (no bypass) & zero exposed @JavascriptInterface
- * - Real Android MotionEvent touch dispatch for isTrusted == true input
+ * - Multi-Profile persistent & isolated session jars via androidx.webkit ProfileStore
+ * - Native window.open() WebViewTransport popup tabs sharing the active profile
+ * - In-app JS alert/confirm/prompt dialogs and SAF file upload chooser
+ * - Find-in-Page, cookie flushing, renderer crash recovery, and real MotionEvent taps
  */
 class WebViewTabController(
     private val context: Context,
@@ -52,8 +54,12 @@ class WebViewTabController(
     val profileName: String = Profile.DEFAULT_PROFILE_NAME,
     private val onStateChanged: (TabWebViewEvent) -> Unit,
     private val onOpenPopupUrl: (String) -> Unit,
+    private val onOpenWindowTransport: ((WebView.WebViewTransport, Message) -> Unit)? = null,
+    private val onCloseWindowRequested: (() -> Unit)? = null,
     private val onDownloadRequested: (url: String, mimeType: String?, userAgent: String?) -> Unit
 ) {
+    enum class JsDialogType { ALERT, CONFIRM, PROMPT }
+
     sealed class TabWebViewEvent {
         data class PageStarted(val url: String) : TabWebViewEvent()
         data class PageFinished(val url: String, val title: String, val canBack: Boolean, val canFwd: Boolean) : TabWebViewEvent()
@@ -62,8 +68,20 @@ class WebViewTabController(
         data class SslSecurityError(val url: String, val errorCode: Int) : TabWebViewEvent()
         data class ConsoleJsError(val message: String, val line: Int) : TabWebViewEvent()
         data class RendererGone(val didCrash: Boolean) : TabWebViewEvent()
-        data class GoogleOAuthIntercepted(val url: String) : TabWebViewEvent()
-        data class OAuthRedirectReceived(val uri: String) : TabWebViewEvent()
+        data class GoogleWebViewRestrictionDetected(val url: String) : TabWebViewEvent()
+        data class JsDialogRequested(
+            val type: JsDialogType,
+            val url: String,
+            val message: String,
+            val defaultValue: String?,
+            val jsResult: JsResult?,
+            val jsPromptResult: JsPromptResult?
+        ) : TabWebViewEvent()
+        data class FileChooserRequested(
+            val callback: ValueCallback<Array<Uri>>,
+            val allowMultiple: Boolean
+        ) : TabWebViewEvent()
+        data class FindMatchCount(val activeOrdinal: Int, val totalMatches: Int) : TabWebViewEvent()
     }
 
     private var webView: WebView? = null
@@ -91,13 +109,15 @@ class WebViewTabController(
             settings.apply {
                 javaScriptEnabled = true
                 domStorageEnabled = true
+                @Suppress("DEPRECATION")
                 databaseEnabled = !isPrivate || isTrueMultiProfileIsolated
                 useWideViewPort = true
                 loadWithOverviewMode = true
                 builtInZoomControls = true
                 displayZoomControls = false
+                loadsImagesAutomatically = true
                 setSupportMultipleWindows(true)
-                javaScriptCanOpenWindowsAutomatically = false
+                javaScriptCanOpenWindowsAutomatically = true
                 allowFileAccess = false
                 allowContentAccess = false
                 mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
@@ -119,20 +139,16 @@ class WebViewTabController(
                 CookieManager.getInstance().setAcceptThirdPartyCookies(this, !isPrivate)
             }
 
+            setFindListener { activeMatchOrdinal, numberOfMatches, _ ->
+                onStateChanged(TabWebViewEvent.FindMatchCount(activeMatchOrdinal, numberOfMatches))
+            }
+
             webViewClient = object : WebViewClient() {
                 override fun shouldOverrideUrlLoading(
                     view: WebView?,
                     request: WebResourceRequest?
                 ): Boolean {
                     val targetUrl = request?.url?.toString() ?: return false
-                    if (GoogleOAuthPolicyHelper.isOAuthCallbackUri(targetUrl)) {
-                        onStateChanged(TabWebViewEvent.OAuthRedirectReceived(targetUrl))
-                        return true
-                    }
-                    if (GoogleOAuthPolicyHelper.isGoogleOAuthOrSignInUrl(targetUrl)) {
-                        onStateChanged(TabWebViewEvent.GoogleOAuthIntercepted(targetUrl))
-                        return true
-                    }
                     return when (UrlSecurityPolicy.evaluateNavigation(targetUrl, httpsOnly = false)) {
                         is UrlSecurityPolicy.UrlDecision.Blocked -> true
                         else -> false
@@ -141,6 +157,7 @@ class WebViewTabController(
 
                 override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                     super.onPageStarted(view, url, favicon)
+                    flushCookies()
                     onStateChanged(TabWebViewEvent.PageStarted(url.orEmpty()))
                 }
 
@@ -148,6 +165,14 @@ class WebViewTabController(
                     super.onPageFinished(view, url)
                     val finalUrl = url.orEmpty()
                     val title = view?.title.orEmpty()
+                    flushCookies()
+                    if (finalUrl.contains("accounts.google.com", ignoreCase = true) &&
+                        (finalUrl.contains("rejected", ignoreCase = true) ||
+                            title.contains("403", ignoreCase = true) ||
+                            title.contains("disallowed", ignoreCase = true))
+                    ) {
+                        onStateChanged(TabWebViewEvent.GoogleWebViewRestrictionDetected(finalUrl))
+                    }
                     onStateChanged(
                         TabWebViewEvent.PageFinished(
                             url = finalUrl,
@@ -182,7 +207,6 @@ class WebViewTabController(
                     handler: SslErrorHandler?,
                     error: SslError?
                 ) {
-                    // NEVER bypass TLS certificate warnings
                     handler?.cancel()
                     val errUrl = error?.url.orEmpty()
                     onStateChanged(
@@ -230,16 +254,94 @@ class WebViewTabController(
                     isUserGesture: Boolean,
                     resultMsg: Message?
                 ): Boolean {
-                    val hitResult = view?.hitTestResult
-                    val extra = hitResult?.extra
+                    val transport = resultMsg?.obj as? WebView.WebViewTransport
+                    val transportHandler = onOpenWindowTransport
+                    if (transport != null && transportHandler != null) {
+                        transportHandler(transport, resultMsg)
+                        return true
+                    }
+                    val extra = view?.hitTestResult?.extra
                     if (!extra.isNullOrBlank()) {
-                        if (GoogleOAuthPolicyHelper.isGoogleOAuthOrSignInUrl(extra)) {
-                            onStateChanged(TabWebViewEvent.GoogleOAuthIntercepted(extra))
-                        } else {
-                            onOpenPopupUrl(extra)
-                        }
+                        onOpenPopupUrl(extra)
                     }
                     return false
+                }
+
+                override fun onCloseWindow(window: WebView?) {
+                    super.onCloseWindow(window)
+                    onCloseWindowRequested?.invoke()
+                }
+
+                override fun onJsAlert(
+                    view: WebView?,
+                    url: String?,
+                    message: String?,
+                    result: JsResult?
+                ): Boolean {
+                    if (result == null) return false
+                    onStateChanged(
+                        TabWebViewEvent.JsDialogRequested(
+                            type = JsDialogType.ALERT,
+                            url = url.orEmpty(),
+                            message = message.orEmpty(),
+                            defaultValue = null,
+                            jsResult = result,
+                            jsPromptResult = null
+                        )
+                    )
+                    return true
+                }
+
+                override fun onJsConfirm(
+                    view: WebView?,
+                    url: String?,
+                    message: String?,
+                    result: JsResult?
+                ): Boolean {
+                    if (result == null) return false
+                    onStateChanged(
+                        TabWebViewEvent.JsDialogRequested(
+                            type = JsDialogType.CONFIRM,
+                            url = url.orEmpty(),
+                            message = message.orEmpty(),
+                            defaultValue = null,
+                            jsResult = result,
+                            jsPromptResult = null
+                        )
+                    )
+                    return true
+                }
+
+                override fun onJsPrompt(
+                    view: WebView?,
+                    url: String?,
+                    message: String?,
+                    defaultValue: String?,
+                    result: JsPromptResult?
+                ): Boolean {
+                    if (result == null) return false
+                    onStateChanged(
+                        TabWebViewEvent.JsDialogRequested(
+                            type = JsDialogType.PROMPT,
+                            url = url.orEmpty(),
+                            message = message.orEmpty(),
+                            defaultValue = defaultValue,
+                            jsResult = result,
+                            jsPromptResult = result
+                        )
+                    )
+                    return true
+                }
+
+                override fun onShowFileChooser(
+                    webView: WebView?,
+                    filePathCallback: ValueCallback<Array<Uri>>?,
+                    fileChooserParams: FileChooserParams?
+                ): Boolean {
+                    val cb = filePathCallback ?: return false
+                    val multi = fileChooserParams?.mode == FileChooserParams.MODE_OPEN_MULTIPLE
+                    onStateChanged(TabWebViewEvent.FileChooserRequested(cb, multi))
+                    return true
                 }
 
                 override fun onConsoleMessage(consoleMessage: android.webkit.ConsoleMessage?): Boolean {
@@ -351,12 +453,39 @@ class WebViewTabController(
         }
     }
 
+    fun findInPage(query: String) {
+        if (query.isBlank()) {
+            webView?.clearMatches()
+        } else {
+            webView?.findAllAsync(query)
+        }
+    }
+
+    fun findNextInPage(forward: Boolean) {
+        webView?.findNext(forward)
+    }
+
+    fun clearFindInPage() {
+        webView?.clearMatches()
+    }
+
     suspend fun getCurrentUrl(): String = withContext(Dispatchers.Main) {
         webView?.url ?: "about:blank"
     }
 
     suspend fun getCurrentTitle(): String = withContext(Dispatchers.Main) {
         webView?.title.orEmpty()
+    }
+
+    fun getCookieHeaderForUrl(url: String): String {
+        val target = url.takeIf { it.startsWith("http") } ?: return ""
+        return runCatching {
+            if (isMultiProfileSupported() && profileName != Profile.DEFAULT_PROFILE_NAME) {
+                ProfileStore.getInstance().getProfile(profileName)?.cookieManager?.getCookie(target).orEmpty()
+            } else {
+                CookieManager.getInstance().getCookie(target).orEmpty()
+            }
+        }.getOrDefault("")
     }
 
     suspend fun captureScreenshot(targetPath: String?): String = withContext(Dispatchers.Main) {
@@ -383,7 +512,18 @@ class WebViewTabController(
         outFile.absolutePath
     }
 
+    fun flushCookies() {
+        runCatching {
+            if (isMultiProfileSupported() && profileName != Profile.DEFAULT_PROFILE_NAME) {
+                ProfileStore.getInstance().getProfile(profileName)?.cookieManager?.flush()
+            } else {
+                CookieManager.getInstance().flush()
+            }
+        }
+    }
+
     fun destroy() {
+        flushCookies()
         isDestroyed = true
         pendingNavigationDeferred?.cancel()
         pendingNavigationDeferred = null
@@ -395,12 +535,16 @@ class WebViewTabController(
             destroy()
         }
         webView = null
-        if (isMultiProfileSupported() && profileName != Profile.DEFAULT_PROFILE_NAME) {
+        // Only delete ephemeral private/task-isolated profiles; keep persistent in-app profiles saved!
+        if (isMultiProfileSupported() && isEphemeralProfileName(profileName)) {
             runCatching { ProfileStore.getInstance().deleteProfile(profileName) }
         }
     }
 
     companion object {
+        fun isEphemeralProfileName(name: String): Boolean =
+            name.startsWith("priv_") || name.startsWith("iso_")
+
         fun isMultiProfileSupported(): Boolean =
             runCatching { WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE) }.getOrDefault(false)
 

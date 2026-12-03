@@ -46,8 +46,20 @@ class Page:
         self._client.wait_for_selector(self._tab_id, selector, state, timeout)
         return self.locator(selector)
 
+    def bring_to_front(self) -> None:
+        self._client.switch_to_page(self._tab_id)
+
+    def press(self, key: str, timeout: int | None = None) -> None:
+        self._client.press_key(self._tab_id, "", 0, key, timeout)
+
     def wait_for_navigation(self, timeout: int | None = None) -> str:
         return self._client.wait_for_navigation(self._tab_id, timeout)
+
+    def wait_for_url(self, pattern: str, timeout: int | None = None) -> str:
+        return self._client.wait_for_url(self._tab_id, pattern, timeout)
+
+    def wait_for_load_state(self, state: str = "load", timeout: int | None = None) -> str:
+        return self._client.wait_for_load_state(self._tab_id, timeout)
 
     def wait_for_timeout(self, milliseconds: int) -> None:
         self._client.wait_for_timeout(milliseconds)
@@ -72,6 +84,21 @@ class Page:
 
     def extract_images(self) -> list[dict]:
         return self._client.extract_images(self._tab_id)
+
+    def extract_tables(self) -> list[list[list[str]]]:
+        return self._client.extract_tables(self._tab_id)
+
+    def extract_forms(self) -> list[dict]:
+        return self._client.extract_forms(self._tab_id)
+
+    def inspect_elements(self) -> dict:
+        return self._client.inspect_elements(self._tab_id)
+
+    def local_storage(self) -> dict:
+        return self._client.get_local_storage(self._tab_id)
+
+    def set_local_storage(self, key: str, value: str) -> bool:
+        return self._client.set_local_storage(self._tab_id, key, value)
 
     def scroll_by(self, x: int = 0, y: int = 500) -> None:
         self._client.scroll_by(self._tab_id, x, y)

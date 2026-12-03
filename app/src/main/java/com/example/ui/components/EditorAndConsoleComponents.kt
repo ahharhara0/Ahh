@@ -215,7 +215,8 @@ fun PythonEditorPane(
     onToggleIsolate: (Boolean) -> Unit,
     onOpenDocs: () -> Unit,
     onOpenExamples: () -> Unit,
-    onScheduleRun: () -> Unit
+    onScheduleRun: () -> Unit,
+    onInspectPage: () -> Unit = {}
 ) {
     val strings = LocalAppStrings.current
     val isDark = LocalIsDarkTheme.current
@@ -293,6 +294,16 @@ fun PythonEditorPane(
                 leadingIcon = { Icon(Icons.Filled.Security, contentDescription = null, modifier = Modifier.size(14.dp)) },
                 modifier = Modifier.testTag("isolate_session_chip").height(32.dp)
             )
+
+            OutlinedButton(
+                onClick = onInspectPage,
+                modifier = Modifier.testTag("inspect_page_to_python_button").height(32.dp),
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+            ) {
+                Icon(Icons.Filled.AutoFixHigh, contentDescription = null, modifier = Modifier.size(14.dp))
+                Spacer(Modifier.width(4.dp))
+                Text(strings.inspectPageToPython, style = MaterialTheme.typography.labelSmall)
+            }
 
             OutlinedButton(
                 onClick = onOpenDocs,

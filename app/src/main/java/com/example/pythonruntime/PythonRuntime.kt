@@ -15,6 +15,9 @@ interface PythonBridgeCallback {
     fun onPythonOutput(level: String, message: String)
     fun onPythonError(lineNumber: Int, message: String, traceback: String)
     fun newPage(): String
+    fun newPageWithOptions(url: String, active: Boolean): String
+    fun activePage(): String
+    fun switchToPage(tabId: String): String
     fun listPages(): String
     fun closePage(tabId: String): String
     fun goto(tabId: String, url: String, timeoutMs: Long): String
@@ -28,11 +31,16 @@ interface PythonBridgeCallback {
     fun evaluate(tabId: String, script: String): String
     fun waitForSelector(tabId: String, selector: String, state: String, timeoutMs: Long): String
     fun waitForNavigation(tabId: String, timeoutMs: Long): String
+    fun waitForUrl(tabId: String, pattern: String, timeoutMs: Long): String
+    fun waitForLoadState(tabId: String, timeoutMs: Long): String
     fun waitForTimeout(ms: Long): String
     fun click(tabId: String, selector: String, index: Int, timeoutMs: Long): String
     fun tap(tabId: String, selector: String, index: Int, timeoutMs: Long): String
     fun fill(tabId: String, selector: String, index: Int, value: String, timeoutMs: Long): String
+    fun clearInput(tabId: String, selector: String, index: Int, timeoutMs: Long): String
     fun typeText(tabId: String, selector: String, index: Int, value: String, delayMs: Long, timeoutMs: Long): String
+    fun pressKey(tabId: String, selector: String, index: Int, key: String, timeoutMs: Long): String
+    fun hover(tabId: String, selector: String, index: Int, timeoutMs: Long): String
     fun selectOption(tabId: String, selector: String, index: Int, value: String, timeoutMs: Long): String
     fun setChecked(tabId: String, selector: String, index: Int, checked: Boolean, timeoutMs: Long): String
     fun textContent(tabId: String, selector: String, index: Int, timeoutMs: Long): String
@@ -44,6 +52,11 @@ interface PythonBridgeCallback {
     fun allTextContents(tabId: String, selector: String): String
     fun extractLinks(tabId: String): String
     fun extractImages(tabId: String): String
+    fun extractTables(tabId: String): String
+    fun extractForms(tabId: String): String
+    fun inspectPageElements(tabId: String): String
+    fun getLocalStorage(tabId: String): String
+    fun setLocalStorage(tabId: String, key: String, value: String): String
     fun scrollBy(tabId: String, x: Int, y: Int): String
     fun getSecret(alias: String): String
 }

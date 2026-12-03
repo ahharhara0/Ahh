@@ -15,8 +15,16 @@ class Browser:
     def default_page(self) -> Page:
         return Page(self._client, self._default_tab_id)
 
-    def new_page(self) -> Page:
-        tab_id = self._client.new_page()
+    def active_page(self) -> Page:
+        tab_id = self._client.active_page()
+        return Page(self._client, tab_id)
+
+    def switch_to(self, tab_id: str) -> Page:
+        self._client.switch_to_page(tab_id)
+        return Page(self._client, tab_id)
+
+    def new_page(self, url: str | None = None, active: bool = False) -> Page:
+        tab_id = self._client.new_page(url=url, active=active)
         page = Page(self._client, tab_id)
         self._created_pages.append(page)
         return page

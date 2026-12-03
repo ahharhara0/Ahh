@@ -10,16 +10,17 @@ The codebase follows a clean layered MVVM + Repository architecture under `com.e
 
 - **`browser/` (`BrowserEngine`, `TabManager`, `WebViewTabController`)**:
   - Manages up to `MAX_OPEN_TABS = 12` WebView tabs with automatic idle task-tab eviction.
-  - Uses `androidx.webkit.ProfileStore` + `WebViewCompat.setProfile` (when `WebViewFeature.MULTI_PROFILE` is supported) for separate cookie/storage profiles on isolated tasks and private tabs.
+  - Uses `androidx.webkit.ProfileStore` + `WebViewCompat.setProfile` (when `WebViewFeature.MULTI_PROFILE` is supported) for separate cookie/storage profiles on persistent in-app profiles, isolated tasks, and private tabs.
+  - Supports full-browser flows natively in-app: `window.open()` `WebViewTransport` popup tabs sharing the active profile, in-app JavaScript `alert`/`confirm`/`prompt` dialogs, zero-permission SAF `<input type="file">` uploads, Find-in-Page match navigation, and automatic cookie flushing (`onPageStarted`, `onPageFinished`, `onStop`).
   - Handles `onRenderProcessGone` crash/LMK termination cleanly and exposes `dispatchRealTouch(cssX, cssY)` via `MotionEvent` for `isTrusted == true` interactions.
   - Cancels bound automation tasks automatically if a user closes an active tab.
 - **`automation/` (`AutomationBackend`, `WebViewAutomationBackend`, `OfficialPlaywrightBackend`, `JsDomScripts`)**:
   - Cleanly separates `WebViewAutomationBackend` from `OfficialPlaywrightBackend`.
-  - `JsDomScripts` provides JSON-escaped DOM queries, semantic locator resolution (`__ab_text__:`, `__ab_role__:`, `__ab_label__:`), form filling, `<select>` selection, checkbox toggling, and element center-point calculation for `tap()`.
+  - `JsDomScripts` provides JSON-escaped DOM queries, semantic locator resolution (`__ab_text__:`, `__ab_role__:`, `__ab_label__:`), form filling, `<select>` selection, checkbox toggling, keyboard `pressKey` + form submission, pointer `hover`, `clear`, `extractTables`, `extractForms`, `inspectInteractiveElements`, `localStorage`, and element center-point calculation for `tap()`.
 - **`pythonruntime/` & `src/main/python/autobrowser/`**:
   - Executes user Python 3.11 scripts in-process via **Chaquopy** on managed background threads.
-  - Provides `page`, `browser`, `secrets`, and `sync_playwright()` compatibility wrappers: `goto`, `locator`, `get_by_text`, `get_by_role`, `get_by_label`, `click`, `tap`, `fill`, `select_option`, `check`, `uncheck`, `text_content`, `all_text_contents`, `wait_for_selector`, `evaluate`, `screenshot`, `extract_links`, `extract_images`, and `scroll_by`.
-  - Supports cooperative pause/cancel/timeout checks in `sys.settrace` and a proxied `time.sleep` (`_SafeTimeProxy`), per-task stdout/stderr routing capped at `800 lines / 128 KB`, and line-numbered traceback reporting.
+  - Provides `page`, `browser`, `secrets`, and `sync_playwright()` compatibility wrappers: `browser.active_page()`, `browser.new_page(url, active)`, `browser.switch_to()`, `bring_to_front()`, `goto`, `locator`, `get_by_text`, `get_by_role`, `get_by_label`, `click`, `tap`, `fill`, `clear`, `press`, `hover`, `select_option`, `check`, `uncheck`, `text_content`, `all_text_contents`, `wait_for_selector`, `wait_for_url`, `wait_for_load_state`, `evaluate`, `screenshot`, `extract_links`, `extract_images`, `extract_tables`, `extract_forms`, `inspect_elements`, `local_storage`, and `scroll_by`.
+  - Supports live **Inspect Page -> Python** script generation from any currently open WebView tab, cooperative pause/cancel/timeout checks in `sys.settrace` and a proxied `time.sleep` (`_SafeTimeProxy`), per-task stdout/stderr routing capped at `800 lines / 128 KB`, and line-numbered traceback reporting.
 - **`taskmanager/` (`TaskQueue`, `TaskExecutor`)**:
   - `Mutex`-synchronized atomic `TaskQueue` enforcing a hard cap of `MAX_TASKS = 20`, duplicate prevention, priority ordering, all-or-nothing `enqueueBatchAtomic`, and per-tab lock checks (`pollNextEligible`) so concurrent tasks never collide on the same WebView.
   - Dynamically throttles `effectiveConcurrency` based on available RAM, JVM heap pressure, and device Power Saver mode.
@@ -44,7 +45,7 @@ AutoBrowser Pro explicitly documents and reports what Android WebView + Chaquopy
    - On older Android System WebView builds lacking `MULTI_PROFILE`, `CookieManager` is process-global; the app honestly displays `Iso:Legacy` in the status bar and Settings rather than claiming full cookie isolation.
 3. **WebView DOM Constraints**:
    - Cross-origin `<iframe>`s and closed Shadow DOM trees block JavaScript DOM inspection due to browser Same-Origin Policy.
-   - Native file-upload choosers and OS permission/alert dialogs cannot be driven directly by JS selectors.
+   - JavaScript `alert`/`confirm`/`prompt` and `<input type="file">` upload pickers work interactively in-app for user browsing, while automated scripts interact directly with WebView DOM controls via Python selectors.
    - `locator.click()` dispatches DOM events (`isTrusted == false`); use `locator.tap()` when visible `MotionEvent` touch input (`isTrusted == true`) is required.
 4. **Cooperative Python Cancellation**:
    - User-code loops and `time.sleep()` stop within ~100 ms when paused/cancelled; however, a blocking C-extension syscall inside Python cannot be forcefully killed without tearing down the process.
@@ -117,32 +118,11 @@ On every push to `main`/`master`, pull request, or manual **Run workflow** dispa
 
 ---
 
-## 7. Google Sign-In & Official OAuth Setup (Google Cloud Console)
+## 7. In-App Persistent Sessions & Browser Profiles
 
-AutoBrowser Pro uses **Android Credential Manager** (`GetSignInWithGoogleOption`, `GetGoogleIdOption`, `ClearCredentialStateRequest`), **Google Identity `AuthorizationClient`**, and **Chrome Custom Tabs (`androidx.browser`)** with strict policy compliance:
+AutoBrowser Pro keeps web browsing, logins, and session persistence **inside the app itself** without relying on Android Credential Manager or opening external Chrome Custom Tabs:
 
-- **Strict Session Separation**: Signing into AutoBrowser Pro with Google does **not** inject tokens or cookies into WebView, spoof the WebView User-Agent, or wipe existing WebView site cookies/LocalStorage on sign-in, account switching, or sign-out.
-- **No Client Secret in APK**: Only the public **Web Application Client ID** (`*.apps.googleusercontent.com`) is configured (either in Settings -> Google Account & OAuth or `app/src/main/res/values/strings.xml` -> `google_web_client_id`). Never embed an OAuth Client Secret in Android client code.
-- **WebView OAuth Protection**: Embedded WebView navigation to Google OAuth sign-in endpoints (`accounts.google.com/o/oauth2/...`, `/v3/signin`, `/ServiceLogin`) is intercepted and offered via official **Chrome Custom Tabs**, returning to the app via `com.aistudio.autobrowserpro.kxmpzq:/oauth2redirect`.
+- **Shared Across Every App Tab**: Every normal (non-private) tab inherits the active in-app WebView profile (`InAppProfileManager`). Signing into any website inside a tab automatically saves cookies (`CookieManager.flush()`) and `WebStorage` inside AutoBrowser Pro's local sandbox so every new page or tab opened in the app sees the same logged-in session and preserves it across app restarts.
+- **Persistent Custom Profiles**: On WebView builds supporting `WebViewFeature.MULTI_PROFILE`, users can create and switch between multiple persistent in-app profiles inside the **In-App Sessions & Profiles** sheet without deleting saved profiles when tabs close.
+- **Honest Google WebView Constraint**: Google's own authentication servers (`accounts.google.com`) block embedded Android WebViews with `Error 403 disallowed_useragent`. AutoBrowser Pro keeps all browsing in-app and does **not** spoof `User-Agent` headers or collect Google passwords.
 
-### Step-by-Step Google Cloud Console Configuration
-
-1. Open [Google Cloud Console](https://console.cloud.google.com/) and create or select a project.
-2. Configure **Google Auth Platform / OAuth Consent Screen** (App name: `AutoBrowser Pro`, support email, and test users if in Testing mode).
-3. Extract your **SHA-1** and **SHA-256** signing fingerprints:
-   ```bash
-   # Debug keystore
-   keytool -list -v -keystore debug.keystore -alias androiddebugkey -storepass android -keypass android
-
-   # Release / Upload keystore
-   keytool -list -v -keystore path/to/upload-keystore.jks -alias upload
-   ```
-   *(If distributing via Google Play App Signing, also copy the App Signing Certificate SHA-1/SHA-256 from Play Console -> App integrity.)*
-4. Create **Credentials -> Create credentials -> OAuth client ID**:
-   - **Client 1 — Android**:
-     - Package name: `com.aistudio.autobrowserpro.kxmpzq`
-     - SHA-1 certificate fingerprint: *(from step 3 — create separate Android clients if needed for Debug vs Release)*
-   - **Client 2 — Web application** (required by Credential Manager as `serverClientId`):
-     - Copy the generated **Client ID** (`xxxxxxxx.apps.googleusercontent.com`) — **do NOT copy the Client Secret into the Android app**.
-5. Paste the Web Client ID in **AutoBrowser Pro -> Account icon -> Google Cloud OAuth Setup & Web Client ID -> Save Web Client ID** (or set `<string name="google_web_client_id" translatable="false">...</string>` in `app/src/main/res/values/strings.xml` before building).
-6. For incremental least-privilege scopes (`drive.readonly`, `gmail.readonly`, `youtube.readonly`), enable **Google Drive API**, **Gmail API**, and **YouTube Data API v3** in **APIs & Services -> Library** and authorize them individually in the Account sheet.

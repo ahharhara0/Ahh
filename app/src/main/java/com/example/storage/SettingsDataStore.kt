@@ -30,9 +30,8 @@ data class AppSettings(
     val isolateCookiesPerTask: Boolean = true,
     val confirmSensitiveActions: Boolean = true,
     val savedTabsJson: String = "[]",
-    val googleWebClientId: String = "",
-    val googleAccountCipher: String = "",
-    val googleAccountIv: String = ""
+    val activeInAppProfileId: String = "default",
+    val inAppProfilesJson: String = "[]"
 )
 
 class SettingsDataStore(private val context: Context) {
@@ -49,9 +48,8 @@ class SettingsDataStore(private val context: Context) {
         val ISOLATE_COOKIES = booleanPreferencesKey("isolate_cookies")
         val CONFIRM_SENSITIVE = booleanPreferencesKey("confirm_sensitive")
         val SAVED_TABS_JSON = stringPreferencesKey("saved_tabs_json")
-        val GOOGLE_WEB_CLIENT_ID = stringPreferencesKey("google_web_client_id")
-        val GOOGLE_ACCOUNT_CIPHER = stringPreferencesKey("google_account_cipher")
-        val GOOGLE_ACCOUNT_IV = stringPreferencesKey("google_account_iv")
+        val ACTIVE_IN_APP_PROFILE_ID = stringPreferencesKey("active_in_app_profile_id")
+        val IN_APP_PROFILES_JSON = stringPreferencesKey("in_app_profiles_json")
     }
 
     val settingsFlow: Flow<AppSettings> = context.dataStore.data.map { prefs ->
@@ -70,9 +68,8 @@ class SettingsDataStore(private val context: Context) {
             isolateCookiesPerTask = prefs[Keys.ISOLATE_COOKIES] ?: true,
             confirmSensitiveActions = prefs[Keys.CONFIRM_SENSITIVE] ?: true,
             savedTabsJson = prefs[Keys.SAVED_TABS_JSON] ?: "[]",
-            googleWebClientId = prefs[Keys.GOOGLE_WEB_CLIENT_ID] ?: "",
-            googleAccountCipher = prefs[Keys.GOOGLE_ACCOUNT_CIPHER] ?: "",
-            googleAccountIv = prefs[Keys.GOOGLE_ACCOUNT_IV] ?: ""
+            activeInAppProfileId = prefs[Keys.ACTIVE_IN_APP_PROFILE_ID] ?: "default",
+            inAppProfilesJson = prefs[Keys.IN_APP_PROFILES_JSON] ?: "[]"
         )
     }
 
@@ -120,21 +117,14 @@ class SettingsDataStore(private val context: Context) {
         context.dataStore.edit { it[Keys.SAVED_TABS_JSON] = json }
     }
 
-    suspend fun updateGoogleWebClientId(clientId: String) {
-        context.dataStore.edit { it[Keys.GOOGLE_WEB_CLIENT_ID] = clientId.trim() }
+    suspend fun updateActiveInAppProfile(profileId: String) {
+        context.dataStore.edit { it[Keys.ACTIVE_IN_APP_PROFILE_ID] = profileId }
     }
 
-    suspend fun saveEncryptedGoogleAccount(cipherBase64: String, ivBase64: String) {
+    suspend fun saveInAppProfiles(profilesJson: String, activeProfileId: String) {
         context.dataStore.edit {
-            it[Keys.GOOGLE_ACCOUNT_CIPHER] = cipherBase64
-            it[Keys.GOOGLE_ACCOUNT_IV] = ivBase64
-        }
-    }
-
-    suspend fun clearEncryptedGoogleAccount() {
-        context.dataStore.edit {
-            it.remove(Keys.GOOGLE_ACCOUNT_CIPHER)
-            it.remove(Keys.GOOGLE_ACCOUNT_IV)
+            it[Keys.IN_APP_PROFILES_JSON] = profilesJson
+            it[Keys.ACTIVE_IN_APP_PROFILE_ID] = activeProfileId
         }
     }
 }

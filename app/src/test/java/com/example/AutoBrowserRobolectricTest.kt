@@ -20,14 +20,9 @@ import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
-import android.content.Intent
-import android.net.Uri
-import kotlinx.coroutines.runBlocking
-import org.junit.Assert.assertFalse
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
-import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
@@ -96,6 +91,7 @@ class AutoBrowserRobolectricTest {
         composeRule.onNodeWithTag("browser_url_input").assertIsDisplayed()
         composeRule.onNodeWithTag("tab_counter_button").assertIsDisplayed()
         composeRule.onNodeWithTag("run_script_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("inspect_page_to_python_button").assertExists()
         composeRule.onNodeWithTag("python_code_editor").assertIsDisplayed()
         composeRule.onNodeWithTag("status_bar").assertIsDisplayed()
 
@@ -118,38 +114,19 @@ class AutoBrowserRobolectricTest {
     }
 
     @Test
-    fun `google account button opens official sign-in sheet without wiping browser tabs`() {
+    fun `in-app sessions button opens shared profile manager without external android dependencies`() {
         composeRule.waitForIdle()
         val app = ApplicationProvider.getApplicationContext<AutoBrowserApp>()
+        assertTrue(app.container.inAppProfileManager.profiles.value.isNotEmpty())
         val initialTabCount = app.container.tabManager.tabs.value.size
         assertTrue(initialTabCount >= 1)
 
-        composeRule.onNodeWithTag("google_account_button").assertIsDisplayed().performClick()
+        composeRule.onNodeWithTag("in_app_sessions_button").assertIsDisplayed().performClick()
         composeRule.waitForIdle()
 
-        composeRule.onNodeWithTag("sign_in_with_google_button").assertIsDisplayed()
-        composeRule.onNodeWithTag("google_one_tap_button").assertIsDisplayed()
-        composeRule.onNodeWithTag("open_custom_tab_oauth_button").assertExists()
-        composeRule.onNodeWithTag("google_web_client_id_input").assertExists()
-
-        // Signing out app Google account must preserve active WebView tabs
-        runBlocking {
-            app.container.googleAuthManager.signOut()
-        }
-        assertEquals(initialTabCount, app.container.tabManager.tabs.value.size)
-        assertFalse(app.container.tabManager.tabs.value.isEmpty())
-    }
-
-    @Test
-    fun `oauth redirect intent displays callback notice dialog cleanly`() {
-        val controller = Robolectric.buildActivity(
-            MainActivity::class.java,
-            Intent(
-                Intent.ACTION_VIEW,
-                Uri.parse("com.aistudio.autobrowserpro.kxmpzq:/oauth2redirect?code=sample_code&state=ok")
-            )
-        ).setup()
-        val activity = controller.get()
-        assertNotNull(activity)
+        composeRule.onNodeWithTag("active_in_app_profile_card").assertIsDisplayed()
+        composeRule.onNodeWithTag("in_app_login_url_input").assertIsDisplayed()
+        composeRule.onNodeWithTag("open_in_app_login_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("in_app_profile_item_default").assertExists()
     }
 }

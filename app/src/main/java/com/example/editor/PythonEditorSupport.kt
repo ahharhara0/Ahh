@@ -7,6 +7,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.OffsetMapping
 import androidx.compose.ui.text.input.TransformedText
 import androidx.compose.ui.text.input.VisualTransformation
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 
 /**
  * Syntax highlighter for Python + AutoBrowser Playwright-style symbols.
@@ -55,6 +60,9 @@ object PythonEditorTools {
     )
 
     val completions: List<CompletionSnippet> = listOf(
+        CompletionSnippet("browser.new_page", "tab2 = browser.new_page(\"https://\", active=True)", "Open and switch to a new automated tab"),
+        CompletionSnippet("browser.active_page", "active = browser.active_page()", "Control the currently visible browser tab"),
+        CompletionSnippet("bring_to_front", "page.bring_to_front()", "Focus this tab inside the app browser"),
         CompletionSnippet("page.goto", "page.goto(\"https://\")", "Navigate to URL and wait for load"),
         CompletionSnippet("page.title", "page.title()", "Return current page title"),
         CompletionSnippet("page.url", "page.url()", "Return current page URL"),
@@ -65,13 +73,20 @@ object PythonEditorTools {
         CompletionSnippet(".click()", ".click()", "DOM click on matched element"),
         CompletionSnippet(".tap()", ".tap()", "Real Android MotionEvent touch (isTrusted=true)"),
         CompletionSnippet(".fill()", ".fill(\"text\")", "Fill input value and trigger events"),
+        CompletionSnippet(".clear()", ".clear()", "Clear input field value"),
+        CompletionSnippet(".press()", ".press(\"Enter\")", "Dispatch keyboard key (Enter, Tab, Escape)"),
+        CompletionSnippet(".hover()", ".hover()", "Trigger pointer/mouse hover on element"),
         CompletionSnippet(".select_option()", ".select_option(\"value\")", "Select <select> dropdown option"),
         CompletionSnippet(".check()", ".check()", "Check checkbox or radio button"),
         CompletionSnippet(".text_content()", ".text_content()", "Extract raw textContent"),
         CompletionSnippet(".all_text_contents()", ".all_text_contents()", "List textContent of all matches"),
         CompletionSnippet("wait_for_selector", "page.wait_for_selector(\"selector\")", "Wait until selector becomes visible"),
+        CompletionSnippet("wait_for_url", "page.wait_for_url(\"pattern\")", "Wait until URL matches text or regex"),
         CompletionSnippet("wait_for_timeout", "page.wait_for_timeout(1000)", "Sleep safely with cancellation support"),
         CompletionSnippet("extract_links", "page.extract_links()", "Extract page hyperlinks"),
+        CompletionSnippet("extract_tables", "page.extract_tables()", "Extract HTML <table> rows & cells"),
+        CompletionSnippet("extract_forms", "page.extract_forms()", "Inspect forms and fields on the page"),
+        CompletionSnippet("local_storage", "page.local_storage()", "Read window.localStorage key/value pairs"),
         CompletionSnippet("screenshot", "page.screenshot()", "Capture WebView PNG screenshot"),
         CompletionSnippet("secrets.get", "secrets.get(\"ALIAS\")", "Read encrypted secret from Keystore vault")
     )
@@ -117,6 +132,90 @@ object PythonEditorTools {
         if (query.isEmpty()) return source
         return source.replace(query, replacement, ignoreCase = true)
     }
+
+    private val inspectorJson = Json { ignoreUnknownKeys = true }
+
+    /**
+     * Converts raw evaluateJavascript output from JsDomScripts.inspectInteractiveElements()
+     * into a ready-to-run Python automation script targeting the active browser tab.
+     */
+    fun generateAutomationScriptFromInspection(rawEvalResult: String): String {
+        val cleaned = runCatching {
+            val trimmed = rawEvalResult.trim()
+            if (trimmed.startsWith("\"")) {
+                inspectorJson.parseToJsonElement(trimmed).jsonPrimitive.contentOrNull ?: trimmed
+            } else {
+                trimmed
+            }
+        }.getOrDefault(rawEvalResult)
+
+        val root = runCatching { inspectorJson.parseToJsonElement(cleaned).jsonObject }.getOrNull()
+        val valueObj = root?.get("value")?.jsonObject ?: root
+        val pageUrl = valueObj?.get("url")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: "https://example.com"
+        val pageTitle = valueObj?.get("title")?.jsonPrimitive?.contentOrNull.orEmpty()
+        val elements = valueObj?.get("elements")?.jsonArray.orEmpty()
+
+        return buildString {
+            appendLine("# Auto-generated from active browser page")
+            if (pageTitle.isNotBlank()) {
+                appendLine("# Page: $pageTitle")
+            }
+            appendLine("# Uses your active in-app logged-in WebView session/cookies")
+            appendLine("active = browser.active_page()")
+            appendLine("print(\"Current URL:\", active.url())")
+            appendLine("print(\"Title:\", active.title())")
+            appendLine("# active.goto(\"${escapePy(pageUrl)}\")  # Uncomment to reload/navigate")
+            appendLine()
+
+            val inputs = elements.filter {
+                val tag = it.jsonObject["tag"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                tag == "input" || tag == "textarea" || tag == "select"
+            }
+            val clickables = elements.filter {
+                val tag = it.jsonObject["tag"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                tag == "button" || tag == "a"
+            }
+
+            if (inputs.isNotEmpty()) {
+                appendLine("# Detected Form Controls:")
+                inputs.take(6).forEach { el ->
+                    val obj = el.jsonObject
+                    val selector = obj["selector"]?.jsonPrimitive?.contentOrNull ?: return@forEach
+                    val tag = obj["tag"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    val type = obj["type"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    val hint = obj["placeholder"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                        ?: obj["ariaLabel"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                        ?: type.ifBlank { tag }
+                    when {
+                        tag == "select" -> appendLine("# active.locator(\"${escapePy(selector)}\").first.select_option(\"VALUE\")  # $hint")
+                        type == "checkbox" || type == "radio" -> appendLine("# active.locator(\"${escapePy(selector)}\").first.check()  # $hint")
+                        type == "submit" || type == "button" -> appendLine("# active.locator(\"${escapePy(selector)}\").first.click()  # $hint")
+                        type == "password" -> appendLine("# active.locator(\"${escapePy(selector)}\").first.fill(secrets.get(\"MY_PASSWORD\") or \"\")  # $hint")
+                        else -> appendLine("# active.locator(\"${escapePy(selector)}\").first.fill(\"TEXT\")  # $hint")
+                    }
+                }
+                appendLine()
+            }
+
+            if (clickables.isNotEmpty()) {
+                appendLine("# Detected Buttons & Links:")
+                clickables.take(6).forEach { el ->
+                    val obj = el.jsonObject
+                    val selector = obj["selector"]?.jsonPrimitive?.contentOrNull ?: return@forEach
+                    val text = obj["text"]?.jsonPrimitive?.contentOrNull?.replace("\n", " ").orEmpty()
+                    appendLine("# active.locator(\"${escapePy(selector)}\").first.click()  # $text")
+                }
+                appendLine()
+            }
+
+            appendLine("# Quick data extraction:")
+            appendLine("links = active.extract_links()")
+            appendLine("print(f\"Found {len(links)} links\")")
+        }
+    }
+
+    private fun escapePy(value: String): String =
+        value.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", " ")
 }
 
 data class ApiDocEntry(
@@ -134,8 +233,11 @@ data class ExampleScriptEntry(
 
 object ApiDocumentationCatalog {
     val apiDocs = listOf(
+        ApiDocEntry("Browser", "browser.active_page() / browser.new_page(url=None, active=False) / browser.switch_to(tab_id)", "Controls the active visible tab, opens new tabs, or switches tabs inside the app.", "active = browser.active_page()\ntab2 = browser.new_page(\"https://example.com\", active=True)"),
         ApiDocEntry("Page", "page.goto(url, timeout=None)", "Opens HTTPS URL in target WebView tab and waits for page load.", "page.goto(\"https://example.com\")"),
+        ApiDocEntry("Page", "page.bring_to_front() / page.wait_for_url(pattern) / page.wait_for_load_state()", "Focuses tab or waits for URL pattern / DOM readyState=complete.", "page.wait_for_url(\"dashboard\")"),
         ApiDocEntry("Page", "page.title() / page.url() / page.content()", "Returns current page title, URL, or full outerHTML.", "print(page.title(), page.url())"),
+        ApiDocEntry("Page", "page.extract_tables() / page.extract_forms() / page.local_storage()", "Extracts HTML tables, form fields, or localStorage key/value pairs.", "tables = page.extract_tables()"),
         ApiDocEntry("Page", "page.get_by_text(text, exact=False)", "Semantic text locator returning a standard Locator.", "page.get_by_text(\"More information\").click()"),
         ApiDocEntry("Page", "page.get_by_role(role, name=None)", "Finds controls by HTML/ARIA role (button, link, textbox, checkbox).", "page.get_by_role(\"button\", name=\"Search\").click()"),
         ApiDocEntry("Page", "page.get_by_label(text, exact=False)", "Finds form inputs via <label>, aria-label, or placeholder.", "page.get_by_label(\"Email\").fill(\"user@example.com\")"),
@@ -143,10 +245,11 @@ object ApiDocumentationCatalog {
         ApiDocEntry("Page", "page.evaluate(js_expr)", "Evaluates capability-approved JavaScript inside the page.", "h = page.evaluate(\"document.body.scrollHeight\")"),
         ApiDocEntry("Page", "page.screenshot(path=None)", "Saves a PNG snapshot to private app storage and returns path.", "path = page.screenshot()"),
         ApiDocEntry("Locator", "locator.click() vs locator.tap()", "click() triggers DOM click; tap() dispatches real Android MotionEvent touch (isTrusted=true).", "page.locator(\"button\").tap()"),
-        ApiDocEntry("Locator", "locator.fill(value) / select_option(value) / check() / uncheck()", "Controls text fields, dropdowns, checkboxes, and radio inputs.", "page.locator(\"select#country\").select_option(\"SA\")"),
+        ApiDocEntry("Locator", "locator.fill(value) / clear() / press(key) / hover()", "Controls text fields, dispatches Enter/Tab/Escape keyboard events, and triggers hover.", "page.locator(\"input[name='q']\").press(\"Enter\")"),
+        ApiDocEntry("Locator", "locator.select_option(value) / check() / uncheck()", "Controls dropdowns, checkboxes, and radio inputs.", "page.locator(\"select#country\").select_option(\"SA\")"),
         ApiDocEntry("Locator", "locator.text_content() / all_text_contents()", "Reads single or list text values from matched elements.", "items = page.locator(\".item\").all_text_contents()"),
         ApiDocEntry("Security", "secrets.get(alias)", "Prompts/checks capability permission and reads hardware-encrypted secret.", "pwd = secrets.get(\"MY_PASSWORD\")"),
-        ApiDocEntry("Limitations", "WebView DOM Constraints", "Cross-origin iframes and closed Shadow DOM block JS inspection; native file upload dialogs and OS alerts are sandboxed; DOM click() produces isTrusted=false (use tap() for visible MotionEvent input).", "# Use locator.tap() when isTrusted=true is required")
+        ApiDocEntry("Limitations", "WebView DOM Constraints", "Cross-origin iframes and closed Shadow DOM block JS inspection; native file upload dialogs and OS alerts are bridged cleanly in-app; DOM click() produces isTrusted=false (use tap() for visible MotionEvent input).", "# Use locator.tap() when isTrusted=true is required")
     )
 
     val examples = listOf(
@@ -163,12 +266,13 @@ object ApiDocumentationCatalog {
         ),
         ExampleScriptEntry(
             title = "2. Semantic Locators & Search Form",
-            description = "Uses get_by_role / CSS fill, clicks submit, waits, and prints resulting URL.",
+            description = "Uses get_by_role / CSS fill, presses Enter, waits for URL, and prints result.",
             code = """
                 page.goto("https://duckduckgo.com")
                 page.wait_for_selector("input[name='q']")
-                page.locator("input[name='q']").fill("Android WebView automation")
-                page.locator("button[type='submit']").click()
+                search = page.locator("input[name='q']")
+                search.fill("Android WebView automation")
+                search.press("Enter")
                 page.wait_for_timeout(1500)
                 print("Navigated to:", page.url())
             """.trimIndent()
@@ -187,6 +291,18 @@ object ApiDocumentationCatalog {
                 page.scroll_by(0, 600)
                 shot = page.screenshot()
                 print("Saved screenshot:", shot)
+            """.trimIndent()
+        ),
+        ExampleScriptEntry(
+            title = "4. Multi-Tab Full Browser Automation",
+            description = "Inspects active tab, opens a second tab inside the same persistent session, extracts tables/forms, and switches back.",
+            code = """
+                main_tab = browser.active_page()
+                print("Active tab URL:", main_tab.url())
+                second = browser.new_page("https://example.com", active=True)
+                print("Second tab title:", second.title())
+                print("Forms:", len(second.extract_forms()), "Tables:", len(second.extract_tables()))
+                main_tab.bring_to_front()
             """.trimIndent()
         )
     )

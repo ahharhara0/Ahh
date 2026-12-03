@@ -1,10 +1,11 @@
 package com.example
 
-import com.example.auth.GoogleAccountSession
-import com.example.auth.GoogleOAuthPolicyHelper
 import com.example.automation.JsDomScripts
+import com.example.browser.WebViewTabController
 import com.example.editor.PythonEditorTools
 import com.example.security.BridgeSecurityGuard
+import com.example.sessions.InAppBrowserProfile
+import com.example.sessions.InAppProfileManager
 import com.example.security.ScriptPermissions
 import com.example.security.SensitiveDataRedactor
 import com.example.security.UrlSecurityPolicy
@@ -214,55 +215,58 @@ class AutoBrowserUnitTests {
     }
 
     @Test
-    fun `google oauth policy helper detects oauth sign-in urls while allowing normal google browsing`() {
-        assertTrue(GoogleOAuthPolicyHelper.isGoogleOAuthOrSignInUrl("https://accounts.google.com/o/oauth2/v2/auth?client_id=123"))
-        assertTrue(GoogleOAuthPolicyHelper.isGoogleOAuthOrSignInUrl("https://accounts.google.com/v3/signin/identifier"))
-        assertTrue(GoogleOAuthPolicyHelper.isGoogleOAuthOrSignInUrl("https://accounts.google.com/ServiceLogin"))
-        assertTrue(GoogleOAuthPolicyHelper.isGoogleOAuthOrSignInUrl("https://accounts.google.com"))
+    fun `persistent in-app profiles are preserved while only ephemeral private and isolated profiles are marked disposable`() {
+        assertTrue(WebViewTabController.isEphemeralProfileName("priv_tab_1234"))
+        assertTrue(WebViewTabController.isEphemeralProfileName("iso_task_5678"))
+        assertFalse(WebViewTabController.isEphemeralProfileName("Default"))
+        assertFalse(WebViewTabController.isEphemeralProfileName("inapp_prof_abcd"))
 
-        // Regular Google Search / Docs / Example URLs must NOT be intercepted away from WebView
-        assertFalse(GoogleOAuthPolicyHelper.isGoogleOAuthOrSignInUrl("https://www.google.com/search?q=kotlin"))
-        assertFalse(GoogleOAuthPolicyHelper.isGoogleOAuthOrSignInUrl("https://docs.google.com/document/d/1"))
-        assertFalse(GoogleOAuthPolicyHelper.isGoogleOAuthOrSignInUrl("https://example.com/login"))
+        val builtIn = InAppBrowserProfile(
+            id = InAppProfileManager.DEFAULT_PROFILE_ID,
+            displayName = "Default",
+            webViewProfileName = "Default",
+            isBuiltIn = true
+        )
+        assertTrue(builtIn.isBuiltIn)
+        assertEquals("default", builtIn.id)
     }
 
     @Test
-    fun `google oauth policy helper parses redirect callbacks, web client ids, and jwt expiration`() {
-        val ok = GoogleOAuthPolicyHelper.parseOAuthCallbackUri(
-            "com.aistudio.autobrowserpro.kxmpzq:/oauth2redirect?code=auth_code_123&state=xyz"
-        )
-        assertTrue(ok != null && ok.isSuccess && ok.hasCode)
-        assertEquals("xyz", ok?.state)
+    fun `new full-browser js dom scripts generate pressKey hover clear extractTables forms and inspector`() {
+        val pressJs = JsDomScripts.pressKey("input[name='q']", 0, "Enter")
+        assertTrue(pressJs.contains("KeyboardEvent"))
+        assertTrue(pressJs.contains("requestSubmit"))
 
-        val denied = GoogleOAuthPolicyHelper.parseOAuthCallbackUri(
-            "com.aistudio.autobrowserpro.kxmpzq:/oauth2redirect?error=access_denied"
-        )
-        assertTrue(denied != null && !denied.isSuccess)
-        assertEquals("access_denied", denied?.error)
+        val hoverJs = JsDomScripts.hover(".menu-item", 0)
+        assertTrue(hoverJs.contains("mouseover"))
+        assertTrue(hoverJs.contains("mouseenter"))
 
-        assertEquals(null, GoogleOAuthPolicyHelper.parseOAuthCallbackUri("https://example.com/callback?code=1"))
+        val clearJs = JsDomScripts.clearInput("#email", 0)
+        assertTrue(clearJs.contains("dispatchEvent"))
 
-        assertTrue(GoogleOAuthPolicyHelper.validateWebClientId("").isFailure)
-        assertTrue(GoogleOAuthPolicyHelper.validateWebClientId("invalid-id").isFailure)
-        assertTrue(
-            GoogleOAuthPolicyHelper.validateWebClientId("123456789012-abcdefg.apps.googleusercontent.com").isSuccess
-        )
+        val tablesJs = JsDomScripts.extractTables()
+        assertTrue(tablesJs.contains("querySelectorAll('table')"))
 
-        val header = GoogleOAuthPolicyHelper.base64UrlEncode("""{"alg":"RS256"}""".toByteArray())
-        val payload = GoogleOAuthPolicyHelper.base64UrlEncode("""{"sub":"42","exp":2000000000}""".toByteArray())
-        val fakeJwt = "$header.$payload.sig"
-        assertEquals(2000000000_000L, GoogleOAuthPolicyHelper.parseJwtExpirationMs(fakeJwt))
+        val formsJs = JsDomScripts.extractForms()
+        assertTrue(formsJs.contains("ftype === 'password'"))
 
-        val session = GoogleAccountSession(
-            email = "dev@example.com",
-            displayName = "Auto Browser",
-            idToken = fakeJwt,
-            idTokenExpiresAtMs = 1_000L,
-            accessToken = null
-        )
-        assertEquals("AB", session.initials())
-        assertTrue(session.isIdTokenExpired(nowMs = 2_000L))
-        assertFalse(session.isIdTokenExpired(nowMs = 500L))
-        assertTrue(session.isAccessTokenExpired(nowMs = 500L))
+        val inspectJs = JsDomScripts.inspectInteractiveElements()
+        assertTrue(inspectJs.contains("aria-label"))
+
+        val lsGet = JsDomScripts.getLocalStorage()
+        assertTrue(lsGet.contains("window.localStorage"))
+    }
+
+    @Test
+    fun `page-to-python script generator converts inspected dom json into runnable python script`() {
+        val mockEvalResult = """
+            "{\"ok\":true,\"value\":{\"url\":\"https://shop.example.com/login\",\"title\":\"Shop Login\",\"elements\":[{\"tag\":\"input\",\"type\":\"email\",\"selector\":\"#user_email\",\"text\":\"\",\"placeholder\":\"Email\",\"ariaLabel\":\"\"},{\"tag\":\"input\",\"type\":\"password\",\"selector\":\"#user_pass\",\"text\":\"\",\"placeholder\":\"Password\",\"ariaLabel\":\"\"},{\"tag\":\"button\",\"type\":\"submit\",\"selector\":\"#login_btn\",\"text\":\"Sign In\",\"placeholder\":\"\",\"ariaLabel\":\"\"}]}}"
+        """.trimIndent()
+        val generated = PythonEditorTools.generateAutomationScriptFromInspection(mockEvalResult)
+        assertTrue(generated.contains("active = browser.active_page()"))
+        assertTrue(generated.contains("#user_email"))
+        assertTrue(generated.contains("secrets.get(\"MY_PASSWORD\")"))
+        assertTrue(generated.contains("#login_btn"))
+        assertTrue(generated.contains("https://shop.example.com/login"))
     }
 }

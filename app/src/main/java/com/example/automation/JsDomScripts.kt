@@ -329,6 +329,229 @@ object JsDomScripts {
         })();
     """.trimIndent()
 
+    fun pressKey(selector: String, index: Int, key: String): String = """
+        (function() {
+          try {
+            var el = null;
+            var sel = ${jsString(selector)};
+            if (sel && sel.trim().length > 0) {
+              ${resolverHelper()}
+              var els = __abResolveAll(sel);
+              el = els && els[$index];
+              if (!el) return JSON.stringify({ok: false, errorType: "ElementNotFound", message: "Selector not found: " + sel});
+              el.scrollIntoView({block: "center", inline: "center"});
+              if (typeof el.focus === 'function') el.focus();
+            } else {
+              el = document.activeElement || document.body;
+            }
+            var k = ${jsString(key)};
+            var codeMap = {
+              "Enter": {code: "Enter", keyCode: 13},
+              "Tab": {code: "Tab", keyCode: 9},
+              "Escape": {code: "Escape", keyCode: 27},
+              "Backspace": {code: "Backspace", keyCode: 8},
+              "ArrowDown": {code: "ArrowDown", keyCode: 40},
+              "ArrowUp": {code: "ArrowUp", keyCode: 38},
+              "ArrowLeft": {code: "ArrowLeft", keyCode: 37},
+              "ArrowRight": {code: "ArrowRight", keyCode: 39},
+              "Space": {code: "Space", keyCode: 32},
+              " ": {code: "Space", keyCode: 32}
+            };
+            var meta = codeMap[k] || {code: k, keyCode: k.length === 1 ? k.charCodeAt(0) : 0};
+            var opts = {key: k, code: meta.code, keyCode: meta.keyCode, which: meta.keyCode, bubbles: true, cancelable: true};
+            var notCancelled = el.dispatchEvent(new KeyboardEvent('keydown', opts));
+            el.dispatchEvent(new KeyboardEvent('keypress', opts));
+            el.dispatchEvent(new KeyboardEvent('keyup', opts));
+            if (k === 'Enter' && notCancelled && el) {
+              var tag = (el.tagName || '').toLowerCase();
+              if (tag === 'button' || tag === 'a') {
+                el.click();
+              } else if (el.form) {
+                if (typeof el.form.requestSubmit === 'function') {
+                  el.form.requestSubmit();
+                } else {
+                  el.form.submit();
+                }
+              }
+            }
+            return JSON.stringify({ok: true, value: true});
+          } catch (e) {
+            return JSON.stringify({ok: false, errorType: "AutomationError", message: String(e)});
+          }
+        })();
+    """.trimIndent()
+
+    fun hover(selector: String, index: Int): String = """
+        (function() {
+          try {
+            ${resolverHelper()}
+            var els = __abResolveAll(${jsString(selector)});
+            var el = els && els[$index];
+            if (!el) return JSON.stringify({ok: false, errorType: "ElementNotFound", message: "Selector not found: " + ${jsString(selector)}});
+            el.scrollIntoView({block: "center", inline: "center"});
+            var rect = el.getBoundingClientRect();
+            var cx = rect.left + rect.width / 2;
+            var cy = rect.top + rect.height / 2;
+            if (typeof PointerEvent !== 'undefined') {
+              el.dispatchEvent(new PointerEvent('pointerover', {bubbles: true, clientX: cx, clientY: cy}));
+              el.dispatchEvent(new PointerEvent('pointerenter', {bubbles: false, clientX: cx, clientY: cy}));
+            }
+            el.dispatchEvent(new MouseEvent('mouseover', {bubbles: true, clientX: cx, clientY: cy}));
+            el.dispatchEvent(new MouseEvent('mouseenter', {bubbles: false, clientX: cx, clientY: cy}));
+            el.dispatchEvent(new MouseEvent('mousemove', {bubbles: true, clientX: cx, clientY: cy}));
+            return JSON.stringify({ok: true, value: true});
+          } catch (e) {
+            return JSON.stringify({ok: false, errorType: "AutomationError", message: String(e)});
+          }
+        })();
+    """.trimIndent()
+
+    fun clearInput(selector: String, index: Int): String = fill(selector, index, "")
+
+    fun documentReadyState(): String = """
+        (function() {
+          try {
+            return JSON.stringify({ok: true, value: document.readyState || "loading"});
+          } catch (e) {
+            return JSON.stringify({ok: false, errorType: "AutomationError", message: String(e)});
+          }
+        })();
+    """.trimIndent()
+
+    fun extractTables(): String = """
+        (function() {
+          try {
+            var tables = Array.from(document.querySelectorAll('table')).slice(0, 25).map(function(tbl) {
+              return Array.from(tbl.querySelectorAll('tr')).slice(0, 100).map(function(tr) {
+                return Array.from(tr.querySelectorAll('th,td')).map(function(cell) {
+                  return (cell.innerText || cell.textContent || '').trim();
+                });
+              });
+            });
+            return JSON.stringify({ok: true, value: tables});
+          } catch (e) {
+            return JSON.stringify({ok: false, errorType: "AutomationError", message: String(e)});
+          }
+        })();
+    """.trimIndent()
+
+    fun extractForms(): String = """
+        (function() {
+          try {
+            var forms = Array.from(document.querySelectorAll('form')).slice(0, 25).map(function(form, idx) {
+              var fields = Array.from(form.querySelectorAll('input,textarea,select,button')).slice(0, 50).map(function(f) {
+                var ftype = (f.type || '').toLowerCase();
+                var id = f.id || '';
+                var name = f.getAttribute('name') || '';
+                var sel = id ? ('#' + id) : (name ? (f.tagName.toLowerCase() + '[name="' + name.replace(/"/g, '\\"') + '"]') : f.tagName.toLowerCase());
+                return {
+                  tag: f.tagName.toLowerCase(),
+                  type: ftype,
+                  id: id,
+                  name: name,
+                  placeholder: f.getAttribute('placeholder') || '',
+                  value: ftype === 'password' ? '***' : (f.value || ''),
+                  selector: sel
+                };
+              });
+              return {
+                index: idx,
+                id: form.id || '',
+                name: form.getAttribute('name') || '',
+                action: form.action || '',
+                method: (form.method || 'GET').toUpperCase(),
+                fields: fields
+              };
+            });
+            return JSON.stringify({ok: true, value: forms});
+          } catch (e) {
+            return JSON.stringify({ok: false, errorType: "AutomationError", message: String(e)});
+          }
+        })();
+    """.trimIndent()
+
+    fun inspectInteractiveElements(): String = """
+        (function() {
+          try {
+            var candidates = Array.from(document.querySelectorAll('input:not([type="hidden"]),textarea,select,button,a[href]'));
+            var items = [];
+            for (var i = 0; i < candidates.length && items.length < 30; i++) {
+              var el = candidates[i];
+              var style = window.getComputedStyle(el);
+              var rect = el.getBoundingClientRect();
+              if (style.display === 'none' || style.visibility === 'hidden' || (rect.width <= 0 && rect.height <= 0)) continue;
+              var tag = el.tagName.toLowerCase();
+              var type = (el.getAttribute('type') || '').toLowerCase();
+              var id = el.id || '';
+              var name = el.getAttribute('name') || '';
+              var aria = el.getAttribute('aria-label') || '';
+              var placeholder = el.getAttribute('placeholder') || '';
+              var text = (el.innerText || el.textContent || el.value || '').trim().slice(0, 60);
+              var selector = '';
+              if (id && /^[A-Za-z_][A-Za-z0-9_-]*$/.test(id)) {
+                selector = '#' + id;
+              } else if (name) {
+                selector = tag + '[name="' + name.replace(/"/g, '\\"') + '"]';
+              } else if (aria) {
+                selector = tag + '[aria-label="' + aria.replace(/"/g, '\\"') + '"]';
+              } else if (type) {
+                selector = tag + '[type="' + type.replace(/"/g, '\\"') + '"]';
+              } else {
+                selector = tag;
+              }
+              items.push({
+                tag: tag,
+                type: type,
+                selector: selector,
+                text: text,
+                placeholder: placeholder,
+                ariaLabel: aria
+              });
+            }
+            return JSON.stringify({
+              ok: true,
+              value: {
+                url: window.location.href || '',
+                title: document.title || '',
+                elements: items
+              }
+            });
+          } catch (e) {
+            return JSON.stringify({ok: false, errorType: "AutomationError", message: String(e)});
+          }
+        })();
+    """.trimIndent()
+
+    fun getLocalStorage(): String = """
+        (function() {
+          try {
+            var out = {};
+            var len = Math.min(window.localStorage.length, 100);
+            for (var i = 0; i < len; i++) {
+              var k = window.localStorage.key(i);
+              if (k !== null) {
+                var v = window.localStorage.getItem(k);
+                out[k] = v && v.length > 4096 ? v.slice(0, 4096) + "...(truncated)" : v;
+              }
+            }
+            return JSON.stringify({ok: true, value: out});
+          } catch (e) {
+            return JSON.stringify({ok: false, errorType: "AutomationError", message: String(e)});
+          }
+        })();
+    """.trimIndent()
+
+    fun setLocalStorage(key: String, value: String): String = """
+        (function() {
+          try {
+            window.localStorage.setItem(${jsString(key)}, ${jsString(value)});
+            return JSON.stringify({ok: true, value: true});
+          } catch (e) {
+            return JSON.stringify({ok: false, errorType: "AutomationError", message: String(e)});
+          }
+        })();
+    """.trimIndent()
+
     fun evalUserScript(script: String): String = """
         (function() {
           try {

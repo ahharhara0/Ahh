@@ -42,9 +42,19 @@ class BridgeClient:
             raise SecurityBlockedError(msg)
         raise AutomationError(msg)
 
-    def new_page(self) -> str:
+    def new_page(self, url: str | None = None, active: bool = False) -> str:
         self.check_control()
+        if (url is not None or active) and hasattr(self._bridge, "newPageWithOptions"):
+            return self._unwrap(self._bridge.newPageWithOptions(url or "", bool(active)))
         return self._unwrap(self._bridge.newPage())
+
+    def active_page(self) -> str:
+        self.check_control()
+        return self._unwrap(self._bridge.activePage())
+
+    def switch_to_page(self, tab_id: str) -> bool:
+        self.check_control()
+        return bool(self._unwrap(self._bridge.switchToPage(tab_id)))
 
     def list_pages(self) -> list:
         self.check_control()
@@ -104,6 +114,14 @@ class BridgeClient:
         self.check_control()
         return self._unwrap(self._bridge.waitForNavigation(tab_id, int(timeout_ms or -1)))
 
+    def wait_for_url(self, tab_id: str, pattern: str, timeout_ms: int | None = None) -> str:
+        self.check_control()
+        return self._unwrap(self._bridge.waitForUrl(tab_id, pattern, int(timeout_ms or -1)))
+
+    def wait_for_load_state(self, tab_id: str, timeout_ms: int | None = None) -> str:
+        self.check_control()
+        return self._unwrap(self._bridge.waitForLoadState(tab_id, int(timeout_ms or -1)))
+
     def wait_for_timeout(self, ms: int) -> None:
         self.check_control()
         self._unwrap(self._bridge.waitForTimeout(int(ms)))
@@ -124,6 +142,14 @@ class BridgeClient:
             self._bridge.fill(tab_id, selector, int(index), str(value), int(timeout_ms or -1))
         )
 
+    def clear_input(
+        self, tab_id: str, selector: str, index: int = 0, timeout_ms: int | None = None
+    ) -> None:
+        self.check_control()
+        self._unwrap(
+            self._bridge.clearInput(tab_id, selector, int(index), int(timeout_ms or -1))
+        )
+
     def type_text(
         self,
         tab_id: str,
@@ -139,6 +165,20 @@ class BridgeClient:
                 tab_id, selector, int(index), str(value), int(delay_ms), int(timeout_ms or -1)
             )
         )
+
+    def press_key(
+        self, tab_id: str, selector: str, index: int, key: str, timeout_ms: int | None = None
+    ) -> None:
+        self.check_control()
+        self._unwrap(
+            self._bridge.pressKey(tab_id, selector, int(index), str(key), int(timeout_ms or -1))
+        )
+
+    def hover(
+        self, tab_id: str, selector: str, index: int = 0, timeout_ms: int | None = None
+    ) -> None:
+        self.check_control()
+        self._unwrap(self._bridge.hover(tab_id, selector, int(index), int(timeout_ms or -1)))
 
     def select_option(
         self, tab_id: str, selector: str, index: int, value: str, timeout_ms: int | None = None
@@ -205,6 +245,26 @@ class BridgeClient:
     def extract_images(self, tab_id: str) -> list:
         self.check_control()
         return list(self._unwrap(self._bridge.extractImages(tab_id)))
+
+    def extract_tables(self, tab_id: str) -> list:
+        self.check_control()
+        return list(self._unwrap(self._bridge.extractTables(tab_id)))
+
+    def extract_forms(self, tab_id: str) -> list:
+        self.check_control()
+        return list(self._unwrap(self._bridge.extractForms(tab_id)))
+
+    def inspect_elements(self, tab_id: str) -> dict:
+        self.check_control()
+        return dict(self._unwrap(self._bridge.inspectPageElements(tab_id)))
+
+    def get_local_storage(self, tab_id: str) -> dict:
+        self.check_control()
+        return dict(self._unwrap(self._bridge.getLocalStorage(tab_id)))
+
+    def set_local_storage(self, tab_id: str, key: str, value: str) -> bool:
+        self.check_control()
+        return bool(self._unwrap(self._bridge.setLocalStorage(tab_id, str(key), str(value))))
 
     def scroll_by(self, tab_id: str, x: int = 0, y: int = 500) -> None:
         self.check_control()

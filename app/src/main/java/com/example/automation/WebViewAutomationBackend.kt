@@ -134,7 +134,27 @@ class WebViewAutomationBackend(
                 onLogFn("ERROR", message, lineNumber.takeIf { it > 0 }, traceback)
             }
 
-            override fun newPage(): String {
+            override fun newPage(): String = newPageWithOptions("", false)
+
+            override fun newPageWithOptions(url: String, active: Boolean): String {
+                val trimmed = url.trim()
+                val targetUrl = if (trimmed.isNotEmpty() && trimmed != "about:blank") {
+                    when (val decision = UrlSecurityPolicy.evaluateNavigation(trimmed, tabManager.httpsOnlyEnabled)) {
+                        is UrlSecurityPolicy.UrlDecision.Allowed -> decision.normalizedUrl
+                        is UrlSecurityPolicy.UrlDecision.RequiresConfirmation ->
+                            return errJson("Security", decision.reason)
+                        is UrlSecurityPolicy.UrlDecision.Blocked ->
+                            return errJson("Security", decision.reason)
+                    }.also { normalized ->
+                        val domainCheck = BridgeSecurityGuard.isDomainAllowed(normalized, currentPermissions)
+                        if (domainCheck.isFailure) {
+                            return errJson("Security", domainCheck.exceptionOrNull()?.message ?: "Domain denied")
+                        }
+                    }
+                } else {
+                    "about:blank"
+                }
+
                 return runBlocking {
                     runCatching {
                         val tab = tabManager.createTab(
@@ -142,13 +162,30 @@ class WebViewAutomationBackend(
                             isPrivate = sessionId != "default",
                             sessionId = sessionId,
                             isTaskOwned = true,
-                            switchToTab = false
+                            switchToTab = active
                         )
+                        if (targetUrl != "about:blank") {
+                            tabManager.withTabLock(tab.id, taskId) { controller ->
+                                controller.loadUrlAndWait(targetUrl, defaultCommandTimeoutMs)
+                            }
+                        }
                         okJson(tab.id)
                     }.getOrElse { err ->
                         errJson("AutomationError", err.message ?: "Cannot create new page")
                     }
                 }
+            }
+
+            override fun activePage(): String {
+                val current = tabManager.activeTabId.value ?: defaultTabId
+                return okJson(current)
+            }
+
+            override fun switchToPage(tabId: String): String {
+                val exists = tabManager.tabs.value.any { it.id == tabId }
+                if (!exists) return errJson("AutomationError", "Tab not found: $tabId")
+                tabManager.switchTab(tabId)
+                return okJson(true)
             }
 
             override fun listPages(): String {
@@ -255,6 +292,40 @@ class WebViewAutomationBackend(
                 okJson(url)
             }
 
+            override fun waitForUrl(tabId: String, pattern: String, timeoutMs: Long): String {
+                val resolvedTimeout = resolveTimeout(timeoutMs)
+                val regex = runCatching { Regex(pattern) }.getOrNull()
+                return runTabCommand(tabId) { controller ->
+                    withTimeout(resolvedTimeout) {
+                        while (true) {
+                            if (isCancelledFn()) throw kotlinx.coroutines.CancellationException("Stopped")
+                            val curUrl = controller.getCurrentUrl()
+                            val matched = curUrl.contains(pattern, ignoreCase = true) ||
+                                (regex != null && regex.containsMatchIn(curUrl))
+                            if (matched) return@withTimeout okJson(curUrl)
+                            delay(120)
+                        }
+                    }
+                    errJson("Timeout", "Timed out waiting for URL matching: $pattern")
+                }
+            }
+
+            override fun waitForLoadState(tabId: String, timeoutMs: Long): String {
+                val resolvedTimeout = resolveTimeout(timeoutMs)
+                return runTabCommand(tabId) { controller ->
+                    withTimeout(resolvedTimeout) {
+                        while (true) {
+                            if (isCancelledFn()) throw kotlinx.coroutines.CancellationException("Stopped")
+                            val raw = unwrapEvalResult(controller.evaluateJs(JsDomScripts.documentReadyState()))
+                            val state = JSONObject(raw).optString("value", "loading")
+                            if (state == "complete") return@withTimeout okJson(state)
+                            delay(120)
+                        }
+                    }
+                    errJson("Timeout", "Timed out waiting for document readyState=complete")
+                }
+            }
+
             override fun waitForTimeout(ms: Long): String {
                 val clamped = ms.coerceIn(0L, 60_000L)
                 var remaining = clamped
@@ -303,6 +374,14 @@ class WebViewAutomationBackend(
                 }
             }
 
+            override fun clearInput(tabId: String, selector: String, index: Int, timeoutMs: Long): String {
+                val resolvedTimeout = resolveTimeout(timeoutMs)
+                return runTabCommand(tabId) { controller ->
+                    waitForDomCondition(controller, selector, index, requireVisible = true, requireHidden = false, timeoutMs = resolvedTimeout)
+                    unwrapEvalResult(controller.evaluateJs(JsDomScripts.clearInput(selector, index)))
+                }
+            }
+
             override fun typeText(tabId: String, selector: String, index: Int, value: String, delayMs: Long, timeoutMs: Long): String {
                 val resolvedTimeout = resolveTimeout(timeoutMs)
                 return runTabCommand(tabId) { controller ->
@@ -320,6 +399,24 @@ class WebViewAutomationBackend(
                         }
                         okJson(true)
                     }
+                }
+            }
+
+            override fun pressKey(tabId: String, selector: String, index: Int, key: String, timeoutMs: Long): String {
+                val resolvedTimeout = resolveTimeout(timeoutMs)
+                return runTabCommand(tabId) { controller ->
+                    if (selector.isNotBlank()) {
+                        waitForDomCondition(controller, selector, index, requireVisible = true, requireHidden = false, timeoutMs = resolvedTimeout)
+                    }
+                    unwrapEvalResult(controller.evaluateJs(JsDomScripts.pressKey(selector, index, key)))
+                }
+            }
+
+            override fun hover(tabId: String, selector: String, index: Int, timeoutMs: Long): String {
+                val resolvedTimeout = resolveTimeout(timeoutMs)
+                return runTabCommand(tabId) { controller ->
+                    waitForDomCondition(controller, selector, index, requireVisible = true, requireHidden = false, timeoutMs = resolvedTimeout)
+                    unwrapEvalResult(controller.evaluateJs(JsDomScripts.hover(selector, index)))
                 }
             }
 
@@ -391,6 +488,26 @@ class WebViewAutomationBackend(
 
             override fun extractImages(tabId: String): String = runTabCommand(tabId) { controller ->
                 unwrapEvalResult(controller.evaluateJs(JsDomScripts.extractImages()))
+            }
+
+            override fun extractTables(tabId: String): String = runTabCommand(tabId) { controller ->
+                unwrapEvalResult(controller.evaluateJs(JsDomScripts.extractTables()))
+            }
+
+            override fun extractForms(tabId: String): String = runTabCommand(tabId) { controller ->
+                unwrapEvalResult(controller.evaluateJs(JsDomScripts.extractForms()))
+            }
+
+            override fun inspectPageElements(tabId: String): String = runTabCommand(tabId) { controller ->
+                unwrapEvalResult(controller.evaluateJs(JsDomScripts.inspectInteractiveElements()))
+            }
+
+            override fun getLocalStorage(tabId: String): String = runTabCommand(tabId) { controller ->
+                unwrapEvalResult(controller.evaluateJs(JsDomScripts.getLocalStorage()))
+            }
+
+            override fun setLocalStorage(tabId: String, key: String, value: String): String = runTabCommand(tabId) { controller ->
+                unwrapEvalResult(controller.evaluateJs(JsDomScripts.setLocalStorage(key, value)))
             }
 
             override fun scrollBy(tabId: String, x: Int, y: Int): String = runTabCommand(tabId) { controller ->

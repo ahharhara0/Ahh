@@ -10,7 +10,5 @@
     <string name="cd_settings">Browser settings</string>
     <string name="cd_toggle_panel">Toggle automation panel</string>
     <string name="cd_emergency_stop">Emergency stop all tasks</string>
-    <string name="cd_google_account">Google Account &amp; OAuth</string>
-    <!-- Public OAuth 2.0 Web Client ID from Google Cloud Console (NOT a Client Secret). -->
-    <string name="google_web_client_id" translatable="false"></string>
+    <string name="cd_in_app_sessions">In-app sessions &amp; profiles</string>
 </resources>

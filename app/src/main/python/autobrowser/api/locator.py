@@ -25,8 +25,17 @@ class Locator:
     def fill(self, value: str, timeout: int | None = None) -> None:
         self._client.fill(self._tab_id, self._selector, self._index, value, timeout)
 
+    def clear(self, timeout: int | None = None) -> None:
+        self._client.clear_input(self._tab_id, self._selector, self._index, timeout)
+
     def type(self, value: str, delay: int = 0, timeout: int | None = None) -> None:
         self._client.type_text(self._tab_id, self._selector, self._index, value, delay, timeout)
+
+    def press(self, key: str, timeout: int | None = None) -> None:
+        self._client.press_key(self._tab_id, self._selector, self._index, key, timeout)
+
+    def hover(self, timeout: int | None = None) -> None:
+        self._client.hover(self._tab_id, self._selector, self._index, timeout)
 
     def select_option(self, value: str, timeout: int | None = None) -> str:
         return self._client.select_option(self._tab_id, self._selector, self._index, value, timeout)
