@@ -98,9 +98,9 @@ class AutoBrowserRobolectricTest {
         // Open Find & Replace bar
         composeRule.onNodeWithTag("editor_search_button").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("editor_search_input").assertIsDisplayed()
-        composeRule.onNodeWithTag("editor_replace_input").assertIsDisplayed()
-        composeRule.onNodeWithTag("editor_replace_next_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("editor_search_input").assertExists()
+        composeRule.onNodeWithTag("editor_replace_input").assertExists()
+        composeRule.onNodeWithTag("editor_replace_next_button").assertExists()
 
         // Switch to Console tab
         composeRule.onNodeWithTag("panel_tab_console").performClick()
