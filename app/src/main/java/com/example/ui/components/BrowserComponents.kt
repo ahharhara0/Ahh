@@ -1,5 +1,7 @@
 package com.example.ui.components
 
+import android.view.MotionEvent
+import android.view.View
 import android.view.ViewGroup
 import android.webkit.WebView
 import android.widget.FrameLayout
@@ -477,27 +479,42 @@ fun WebViewViewport(
             .background(MaterialTheme.colorScheme.background)
             .testTag("webview_viewport")
     ) {
-        // Keep background automation WebViews attached so JS/layout runs properly
+        // Keep background automation WebViews attached at full viewport size (non-interactive)
+        // so responsive desktop/mobile selectors, JS timers, screenshots, and MotionEvent taps work accurately.
         if (backgroundControllers.isNotEmpty()) {
             AndroidView(
-                factory = { ctx -> FrameLayout(ctx) },
+                factory = { ctx ->
+                    object : FrameLayout(ctx) {
+                        override fun onInterceptTouchEvent(ev: MotionEvent?): Boolean = false
+                        override fun onTouchEvent(event: MotionEvent?): Boolean = false
+                        override fun dispatchTouchEvent(ev: MotionEvent?): Boolean = false
+                    }.apply {
+                        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+                        isFocusable = false
+                        isFocusableInTouchMode = false
+                    }
+                },
                 update = { container ->
-                    container.removeAllViews()
-                    backgroundControllers.forEach { ctrl ->
-                        val wv = ctrl.getOrCreateWebView()
-                        (wv.parent as? ViewGroup)?.removeView(wv)
-                        container.addView(
-                            wv,
-                            FrameLayout.LayoutParams(
-                                ViewGroup.LayoutParams.MATCH_PARENT,
-                                ViewGroup.LayoutParams.MATCH_PARENT
+                    val targetWvs = backgroundControllers.map { it.getOrCreateWebView() }
+                    val matches = container.childCount == targetWvs.size &&
+                        targetWvs.indices.all { i -> container.getChildAt(i) === targetWvs[i] }
+                    if (!matches) {
+                        container.removeAllViews()
+                        targetWvs.forEach { wv ->
+                            (wv.parent as? ViewGroup)?.removeView(wv)
+                            container.addView(
+                                wv,
+                                FrameLayout.LayoutParams(
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                    ViewGroup.LayoutParams.MATCH_PARENT
+                                )
                             )
-                        )
+                        }
                     }
                 },
                 modifier = Modifier
-                    .size(1.dp)
-                    .alpha(0f)
+                    .fillMaxSize()
+                    .alpha(0.001f)
             )
         }
 

@@ -200,7 +200,7 @@ object JsDomScripts {
             });
             if (!name) return els;
             return els.filter(function(el) {
-              var acc = (el.getAttribute('aria-label') || el.innerText || el.textContent || el.value || el.placeholder || '').trim();
+              var acc = (el.getAttribute('aria-label') || el.innerText || el.textContent || el.value || el.placeholder || '').replace(/\s+/g, ' ').trim();
               return exact ? (acc === name) : (acc.toLowerCase().indexOf(name.toLowerCase()) !== -1);
             });
           }
@@ -279,7 +279,15 @@ object JsDomScripts {
             if (!el) return JSON.stringify({ok: false, errorType: "ElementNotFound", message: "Selector not found: " + ${jsString(selector)}});
             el.scrollIntoView({block: "center", inline: "center"});
             var rect = el.getBoundingClientRect();
-            return JSON.stringify({ok: true, value: {x: rect.left + rect.width / 2, y: rect.top + rect.height / 2}});
+            return JSON.stringify({
+              ok: true,
+              value: {
+                x: rect.left + rect.width / 2,
+                y: rect.top + rect.height / 2,
+                vw: window.innerWidth || document.documentElement.clientWidth || 0,
+                vh: window.innerHeight || document.documentElement.clientHeight || 0
+              }
+            });
           } catch (e) {
             return JSON.stringify({ok: false, errorType: "AutomationError", message: String(e)});
           }
@@ -358,7 +366,11 @@ object JsDomScripts {
             if (typeof el.focus === 'function') el.focus();
             var val = ${jsString(value)};
             var proto = Object.getPrototypeOf(el);
-            var setter = proto && Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+            var desc = proto && Object.getOwnPropertyDescriptor(proto, 'value');
+            var setter = desc && desc.set;
+            if (el._valueTracker && typeof el._valueTracker.setValue === 'function') {
+              el._valueTracker.setValue(el.value === val ? '' : String(el.value || ''));
+            }
             if (setter) {
               setter.call(el, val);
             } else {
@@ -411,15 +423,18 @@ object JsDomScripts {
             var el = els && els[$index];
             if (!el) return JSON.stringify({ok: false, errorType: "ElementNotFound", message: "Checkbox/radio not found: " + ${jsString(selector)}});
             el.scrollIntoView({block: "center", inline: "center"});
-            if (Boolean(el.checked) !== $checked) {
+            var isCurChecked = Boolean(el.checked) || el.getAttribute('aria-checked') === 'true';
+            if (isCurChecked !== $checked) {
               el.click();
-              if (Boolean(el.checked) !== $checked) {
+              var afterClick = Boolean(el.checked) || el.getAttribute('aria-checked') === 'true';
+              if (afterClick !== $checked && 'checked' in el) {
                 el.checked = $checked;
                 el.dispatchEvent(new Event('input', {bubbles: true}));
                 el.dispatchEvent(new Event('change', {bubbles: true}));
               }
             }
-            return JSON.stringify({ok: true, value: Boolean(el.checked)});
+            var finalChecked = Boolean(el.checked) || el.getAttribute('aria-checked') === 'true';
+            return JSON.stringify({ok: true, value: finalChecked});
           } catch (e) {
             return JSON.stringify({ok: false, errorType: "AutomationError", message: String(e)});
           }
@@ -752,6 +767,13 @@ object JsDomScripts {
 
     fun evalUserScript(script: String): String = """
         (function() {
+          function __abSafeJson(val) {
+            try {
+              return JSON.stringify({ok: true, value: val === undefined ? null : val});
+            } catch (serErr) {
+              return JSON.stringify({ok: true, value: String(val)});
+            }
+          }
           try {
             var __res = (function() { return ($script); })();
             if (typeof __res === 'function') {
@@ -759,11 +781,11 @@ object JsDomScripts {
             } else if (__res === undefined) {
               __res = (function() { $script })();
             }
-            return JSON.stringify({ok: true, value: __res === undefined ? null : __res});
+            return __abSafeJson(__res);
           } catch (e) {
             try {
               var __stmt = (function() { $script })();
-              return JSON.stringify({ok: true, value: __stmt === undefined ? null : __stmt});
+              return __abSafeJson(__stmt);
             } catch (e2) {
               return JSON.stringify({ok: false, errorType: "AutomationError", message: String(e2)});
             }
@@ -780,7 +802,11 @@ object JsDomScripts {
             if (!el) return JSON.stringify({ok: false, errorType: "ElementNotFound", message: "Selector not found: " + ${jsString(selector)}});
             var __fn = ($script);
             var __res = (typeof __fn === 'function') ? __fn(el, $argJson) : __fn;
-            return JSON.stringify({ok: true, value: __res === undefined ? null : __res});
+            try {
+              return JSON.stringify({ok: true, value: __res === undefined ? null : __res});
+            } catch (serErr) {
+              return JSON.stringify({ok: true, value: String(__res)});
+            }
           } catch (e) {
             return JSON.stringify({ok: false, errorType: "AutomationError", message: String(e)});
           }
@@ -792,11 +818,306 @@ object JsDomScripts {
           try {
             var target = document.elementFromPoint($x, $y) || document.body;
             if (target) {
+              if (typeof PointerEvent !== 'undefined') {
+                target.dispatchEvent(new PointerEvent('pointermove', {bubbles: true, clientX: $x, clientY: $y, pointerType: 'mouse'}));
+              }
               target.dispatchEvent(new MouseEvent('mousemove', {bubbles: true, clientX: $x, clientY: $y}));
             }
             return JSON.stringify({ok: true, value: true});
           } catch (e) {
             return JSON.stringify({ok: false, errorType: "AutomationError", message: String(e)});
+          }
+        })();
+    """.trimIndent()
+
+    /**
+     * Inspects top-level frame element(s) matching the first frame selector so Kotlin can
+     * determine whether contentDocument is same-origin or requires WebMessage routing to a
+     * cross-origin iframe, plus the iframe's viewport offset for accurate touch taps.
+     */
+    fun inspectFrameTarget(frameSelector: String): String = """
+        (function() {
+          try {
+            ${resolverHelper()}
+            var els = __abResolveAll(${jsString(frameSelector)});
+            var el = els && els[0];
+            if (!el) return JSON.stringify({ok: true, found: false});
+            var rect = el.getBoundingClientRect();
+            var sameOrigin = false;
+            try {
+              sameOrigin = Boolean(el.contentDocument && el.contentDocument.documentElement);
+            } catch (e) {
+              sameOrigin = false;
+            }
+            return JSON.stringify({
+              ok: true,
+              found: true,
+              sameOrigin: sameOrigin,
+              src: el.getAttribute('src') || el.src || '',
+              title: el.getAttribute('title') || '',
+              name: el.getAttribute('name') || '',
+              rect: {
+                left: rect.left,
+                top: rect.top,
+                width: rect.width,
+                height: rect.height
+              },
+              vw: window.innerWidth || document.documentElement.clientWidth || 0,
+              vh: window.innerHeight || document.documentElement.clientHeight || 0
+            });
+          } catch (e) {
+            return JSON.stringify({ok: false, errorType: "AutomationError", message: String(e)});
+          }
+        })();
+    """.trimIndent()
+
+    /**
+     * Injected at document_start into EVERY frame (including cross-origin sandbox iframes)
+     * via WebViewCompat.addDocumentStartJavaScript, communicating strictly with Kotlin over
+     * WebViewCompat.addWebMessageListener ("__abFrameBus").
+     */
+    fun frameAgentScript(): String = """
+        (function() {
+          if (window.__abFrameAgentInstalled) return;
+          window.__abFrameAgentInstalled = true;
+          var bus = window.__abFrameBus;
+          if (!bus || typeof bus.postMessage !== 'function') return;
+          var fid = 'f_' + Math.random().toString(36).slice(2, 10) + '_' + Date.now();
+          var isTop = (window === window.top);
+          ${resolverHelper()}
+
+          function announce() {
+            try {
+              bus.postMessage(JSON.stringify({
+                type: 'ab_hello',
+                frameId: fid,
+                isTop: isTop,
+                href: String(location.href || ''),
+                title: String(document.title || '')
+              }));
+            } catch (ignored) {}
+          }
+
+          function handleAction(req) {
+            var action = req.action;
+            var sel = req.selector || '';
+            var idx = Number(req.index || 0);
+            if (action === 'queryState') {
+              var els = __abResolveAll(sel);
+              if (!els || els.length === 0) return {count: 0, found: false, checked: false};
+              var el = els[idx];
+              if (!el) return {count: els.length, found: false, checked: false};
+              return {
+                count: els.length,
+                found: true,
+                visible: __abIsElVisible(el),
+                enabled: !el.disabled && el.getAttribute('aria-disabled') !== 'true',
+                checked: Boolean(el.checked) || el.getAttribute('aria-checked') === 'true'
+              };
+            }
+            if (action === 'elementCenter') {
+              var els = __abResolveAll(sel);
+              var el = els && els[idx];
+              if (!el) return {ok: false, errorType: 'ElementNotFound', message: 'Selector not found: ' + sel};
+              el.scrollIntoView({block: 'center', inline: 'center'});
+              var rect = el.getBoundingClientRect();
+              return {ok: true, value: {x: rect.left + rect.width / 2, y: rect.top + rect.height / 2}};
+            }
+            if (action === 'boundingBox') {
+              var els = __abResolveAll(sel);
+              var el = els && els[idx];
+              if (!el) return {ok: true, value: null};
+              var rect = el.getBoundingClientRect();
+              return {ok: true, value: {x: rect.left, y: rect.top, width: rect.width, height: rect.height}};
+            }
+            if (action === 'scrollIntoView') {
+              var els = __abResolveAll(sel);
+              var el = els && els[idx];
+              if (!el) return {ok: false, errorType: 'ElementNotFound', message: 'Selector not found: ' + sel};
+              el.scrollIntoView({block: 'center', inline: 'nearest'});
+              return {ok: true, value: true};
+            }
+            if (action === 'inputValue') {
+              var els = __abResolveAll(sel);
+              var el = els && els[idx];
+              if (!el) return {ok: false, errorType: 'ElementNotFound', message: 'Selector not found: ' + sel};
+              return {ok: true, value: el.value !== undefined && el.value !== null ? String(el.value) : ''};
+            }
+            if (action === 'click') {
+              var els = __abResolveAll(sel);
+              var el = els && els[idx];
+              if (!el) return {ok: false, errorType: 'ElementNotFound', message: 'Selector not found: ' + sel};
+              el.scrollIntoView({block: 'center', inline: 'center'});
+              if (typeof el.focus === 'function') el.focus();
+              el.click();
+              return {ok: true, value: true};
+            }
+            if (action === 'fill') {
+              var els = __abResolveAll(sel);
+              var el = els && els[idx];
+              if (!el) return {ok: false, errorType: 'ElementNotFound', message: 'Selector not found: ' + sel};
+              el.scrollIntoView({block: 'center', inline: 'center'});
+              if (typeof el.focus === 'function') el.focus();
+              var val = String(req.value || '');
+              var proto = Object.getPrototypeOf(el);
+              var desc = proto && Object.getOwnPropertyDescriptor(proto, 'value');
+              var setter = desc && desc.set;
+              if (el._valueTracker && typeof el._valueTracker.setValue === 'function') {
+                el._valueTracker.setValue(el.value === val ? '' : String(el.value || ''));
+              }
+              if (setter) setter.call(el, val);
+              else el.value = val;
+              el.dispatchEvent(new Event('input', {bubbles: true}));
+              el.dispatchEvent(new Event('change', {bubbles: true}));
+              return {ok: true, value: true};
+            }
+            if (action === 'selectOption') {
+              var els = __abResolveAll(sel);
+              var el = els && els[idx];
+              if (!el) return {ok: false, errorType: 'ElementNotFound', message: 'Select element not found: ' + sel};
+              el.scrollIntoView({block: 'center', inline: 'center'});
+              var target = String(req.value || '');
+              var matched = null;
+              for (var i = 0; i < el.options.length; i++) {
+                var opt = el.options[i];
+                if (opt.value === target || opt.text.trim() === target) {
+                  el.selectedIndex = i;
+                  matched = opt.value;
+                  break;
+                }
+              }
+              if (matched === null) return {ok: false, errorType: 'ElementNotFound', message: 'Option not found: ' + target};
+              el.dispatchEvent(new Event('input', {bubbles: true}));
+              el.dispatchEvent(new Event('change', {bubbles: true}));
+              return {ok: true, value: matched};
+            }
+            if (action === 'setChecked') {
+              var els = __abResolveAll(sel);
+              var el = els && els[idx];
+              if (!el) return {ok: false, errorType: 'ElementNotFound', message: 'Checkbox/radio not found: ' + sel};
+              el.scrollIntoView({block: 'center', inline: 'center'});
+              var want = Boolean(req.checked);
+              var cur = Boolean(el.checked) || el.getAttribute('aria-checked') === 'true';
+              if (cur !== want) {
+                el.click();
+                var after = Boolean(el.checked) || el.getAttribute('aria-checked') === 'true';
+                if (after !== want && 'checked' in el) {
+                  el.checked = want;
+                  el.dispatchEvent(new Event('input', {bubbles: true}));
+                  el.dispatchEvent(new Event('change', {bubbles: true}));
+                }
+              }
+              return {ok: true, value: Boolean(el.checked) || el.getAttribute('aria-checked') === 'true'};
+            }
+            if (action === 'textContent') {
+              var els = __abResolveAll(sel);
+              var el = els && els[idx];
+              if (!el) return {ok: false, errorType: 'ElementNotFound', message: 'Selector not found: ' + sel};
+              return {ok: true, value: el.textContent};
+            }
+            if (action === 'innerText') {
+              var els = __abResolveAll(sel);
+              var el = els && els[idx];
+              if (!el) return {ok: false, errorType: 'ElementNotFound', message: 'Selector not found: ' + sel};
+              return {ok: true, value: el.innerText};
+            }
+            if (action === 'getAttribute') {
+              var els = __abResolveAll(sel);
+              var el = els && els[idx];
+              if (!el) return {ok: false, errorType: 'ElementNotFound', message: 'Selector not found: ' + sel};
+              return {ok: true, value: el.getAttribute(String(req.attrName || ''))};
+            }
+            if (action === 'allTextContents') {
+              var els = __abResolveAll(sel);
+              var out = [];
+              for (var i = 0; i < els.length; i++) out.push(els[i].textContent || '');
+              return {ok: true, value: out};
+            }
+            if (action === 'pressKey') {
+              var el = null;
+              if (sel && sel.trim().length > 0) {
+                var els = __abResolveAll(sel);
+                el = els && els[idx];
+                if (!el) return {ok: false, errorType: 'ElementNotFound', message: 'Selector not found: ' + sel};
+                el.scrollIntoView({block: 'center', inline: 'center'});
+                if (typeof el.focus === 'function') el.focus();
+              } else {
+                el = document.activeElement || document.body;
+              }
+              var k = String(req.key || '');
+              var opts = {key: k, code: k, bubbles: true, cancelable: true};
+              el.dispatchEvent(new KeyboardEvent('keydown', opts));
+              el.dispatchEvent(new KeyboardEvent('keypress', opts));
+              el.dispatchEvent(new KeyboardEvent('keyup', opts));
+              return {ok: true, value: true};
+            }
+            if (action === 'hover') {
+              var els = __abResolveAll(sel);
+              var el = els && els[idx];
+              if (!el) return {ok: false, errorType: 'ElementNotFound', message: 'Selector not found: ' + sel};
+              el.scrollIntoView({block: 'center', inline: 'center'});
+              var rect = el.getBoundingClientRect();
+              var cx = rect.left + rect.width / 2, cy = rect.top + rect.height / 2;
+              if (typeof PointerEvent !== 'undefined') {
+                el.dispatchEvent(new PointerEvent('pointerover', {bubbles: true, clientX: cx, clientY: cy}));
+                el.dispatchEvent(new PointerEvent('pointerenter', {bubbles: false, clientX: cx, clientY: cy}));
+              }
+              el.dispatchEvent(new MouseEvent('mouseover', {bubbles: true, clientX: cx, clientY: cy}));
+              el.dispatchEvent(new MouseEvent('mousemove', {bubbles: true, clientX: cx, clientY: cy}));
+              return {ok: true, value: true};
+            }
+            if (action === 'mouseMove') {
+              var mx = Number(req.x || 0), my = Number(req.y || 0);
+              var target = document.elementFromPoint(mx, my) || document.body;
+              if (target) {
+                if (typeof PointerEvent !== 'undefined') {
+                  target.dispatchEvent(new PointerEvent('pointermove', {bubbles: true, clientX: mx, clientY: my, pointerType: 'mouse'}));
+                }
+                target.dispatchEvent(new MouseEvent('mousemove', {bubbles: true, clientX: mx, clientY: my}));
+              }
+              return {ok: true, value: true};
+            }
+            if (action === 'evalOnElement') {
+              var els = __abResolveAll(sel);
+              var el = els && els[idx];
+              if (!el) return {ok: false, errorType: 'ElementNotFound', message: 'Selector not found: ' + sel};
+              var fn = (0, eval)('(' + String(req.script || 'null') + ')');
+              var arg = req.argJson ? JSON.parse(req.argJson) : null;
+              var res = (typeof fn === 'function') ? fn(el, arg) : fn;
+              return {ok: true, value: res === undefined ? null : res};
+            }
+            return {ok: false, errorType: 'AutomationError', message: 'Unsupported frame action: ' + action};
+          }
+
+          bus.onmessage = function(event) {
+            var req;
+            try { req = JSON.parse(event.data); } catch (e) { return; }
+            if (!req || !req.reqId) return;
+            var res;
+            try {
+              res = handleAction(req);
+            } catch (err) {
+              res = {ok: false, errorType: 'AutomationError', message: String(err)};
+            }
+            try {
+              bus.postMessage(JSON.stringify({
+                type: 'ab_reply',
+                reqId: req.reqId,
+                resultJson: JSON.stringify(res)
+              }));
+            } catch (serErr) {
+              bus.postMessage(JSON.stringify({
+                type: 'ab_reply',
+                reqId: req.reqId,
+                resultJson: JSON.stringify({ok: true, value: String(res && res.value !== undefined ? res.value : res)})
+              }));
+            }
+          };
+
+          announce();
+          if (typeof window.addEventListener === 'function') {
+            window.addEventListener('DOMContentLoaded', announce);
+            window.addEventListener('load', announce);
           }
         })();
     """.trimIndent()

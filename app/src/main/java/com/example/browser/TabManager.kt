@@ -155,10 +155,15 @@ class TabManager(
         switchToTab: Boolean
     ): BrowserTab {
         if (_tabs.value.size >= MAX_OPEN_TABS) {
-            // Recycle oldest idle task-owned tab if possible, else raise error / reuse active
+            // Recycle idle blank/error tabs first, then oldest idle task-owned tab, else any unlocked non-active tab
             val evictable = _tabs.value.firstOrNull {
+                it.isTaskOwned && it.lockedByTaskId == null && it.id != _activeTabId.value &&
+                    (it.url == "about:blank" || it.lastError != null)
+            } ?: _tabs.value.firstOrNull {
                 it.isTaskOwned && it.lockedByTaskId == null && it.id != _activeTabId.value
-            } ?: _tabs.value.firstOrNull { it.lockedByTaskId == null && it.id != _activeTabId.value }
+            } ?: _tabs.value.firstOrNull {
+                it.lockedByTaskId == null && it.id != _activeTabId.value
+            }
 
             if (evictable != null) {
                 closeTabInternal(evictable.id, notifyTaskCancel = false)
@@ -450,6 +455,19 @@ class TabManager(
                 }
                 persistTabsSnapshot()
             }
+            is WebViewTabController.TabWebViewEvent.UrlChanged -> {
+                _tabs.update { list ->
+                    list.map {
+                        if (it.id == tabId) {
+                            it.copy(
+                                url = event.url,
+                                canGoBack = event.canBack,
+                                canGoForward = event.canFwd
+                            )
+                        } else it
+                    }
+                }
+            }
             is WebViewTabController.TabWebViewEvent.NetworkError -> {
                 _tabs.update { list ->
                     list.map {
@@ -556,6 +574,6 @@ class TabManager(
     }
 
     companion object {
-        const val MAX_OPEN_TABS = 12
+        const val MAX_OPEN_TABS = 24
     }
 }

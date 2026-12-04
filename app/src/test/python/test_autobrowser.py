@@ -168,6 +168,15 @@ class _MockBridge:
         self.calls.append(("mouseClick", tab_id, x, y))
         return json.dumps({"ok": True, "value": True})
 
+    def getAttribute(self, tab_id: str, selector: str, index: int, name: str, timeout_ms: int) -> str:
+        self.calls.append(("getAttribute", tab_id, selector, index, name, timeout_ms))
+        val = "true" if name == "aria-checked" else None
+        return json.dumps({"ok": True, "value": val})
+
+    def screenshot(self, tab_id: str, path: str) -> str:
+        self.calls.append(("screenshot", tab_id, path))
+        return json.dumps({"ok": True, "value": path or "shot.png"})
+
 
 class AutoBrowserPythonTests(unittest.TestCase):
     def test_semantic_locators_tap_select_and_check(self):
@@ -326,6 +335,83 @@ class AutoBrowserPythonTests(unittest.TestCase):
             chain_steps = json.loads(frame_payload["target"][13:])
             self.assertEqual(len(chain_steps), 2)
             self.assertIn('"exact": true', chain_steps[1])
+
+    def test_embedded_btc_automation_android_script_runs_end_to_end(self):
+        kt_path = os.path.abspath("app/src/main/java/com/example/editor/PythonEditorSupport.kt")
+        with open(kt_path, "r", encoding="utf-8") as fh:
+            kt_src = fh.read()
+        marker = 'val BTC_AUTOMATION_ANDROID_SCRIPT = """'
+        start = kt_src.index(marker) + len(marker)
+        end = kt_src.index('""".trimIndent()', start)
+        btc_code = kt_src[start:end]
+
+        # Run a 1-cycle automation run with --workers 2 and --max-cycles 1
+        btc_run_code = (
+            btc_code.replace('MAX_CYCLES = 0', 'MAX_CYCLES = 1')
+            + '\n# Verified execution complete\n'
+        )
+        bridge = _MockBridge()
+        # Simulate pre-opened AI Studio app URL on tab_1
+        bridge.tabs["tab_1"] = "https://aistudio.google.com/apps/fdb3363b-68ae-476b-a041-965fbadc1887"
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            res = json.loads(
+                run_user_script("t7", "btc_automation_android.py", btc_run_code, bridge, "tab_1", 10_000, tmp_dir)
+            )
+            self.assertEqual(res["status"], "COMPLETED", msg=res)
+            self.assertTrue(os.path.exists(os.path.join(tmp_dir, "logs", "subranges.log")))
+            output_lines = [m for lvl, m in bridge.logs if lvl == "OUTPUT"]
+            self.assertTrue(any("Verification RUNNING [OK]" in line for line in output_lines), msg=output_lines)
+            self.assertTrue(any("Verification cycles started: 1" in line for line in output_lines), msg=output_lines)
+
+    def test_persistent_logging_without_force_and_hard_timeout_cannot_be_swallowed(self):
+        import logging
+
+        # Simulate stale root logger from an earlier run in a persistent interpreter
+        logging.basicConfig(level=logging.INFO, stream=sys.stdout)
+
+        script_no_force = (
+            'import logging, sys\n'
+            'logging.basicConfig(level=logging.INFO, handlers=[logging.StreamHandler(sys.stdout)])\n'
+            'logging.getLogger("demo").info("LOG_LINE_VISIBLE")\n'
+        )
+        bridge1 = _MockBridge()
+        res1 = json.loads(run_user_script("t8a", "log1.py", script_no_force, bridge1, "tab_1", 5_000))
+        self.assertEqual(res1["status"], "COMPLETED")
+        self.assertTrue(any("LOG_LINE_VISIBLE" in msg for lvl, msg in bridge1.logs if lvl == "OUTPUT"), msg=bridge1.logs)
+
+        bridge2 = _MockBridge()
+        res2 = json.loads(run_user_script("t8b", "log2.py", script_no_force, bridge2, "tab_1", 5_000))
+        self.assertEqual(res2["status"], "COMPLETED")
+        self.assertTrue(any("LOG_LINE_VISIBLE" in msg for lvl, msg in bridge2.logs if lvl == "OUTPUT"), msg=bridge2.logs)
+
+        swallow_timeout_script = (
+            'import time\n'
+            'while True:\n'
+            '    try:\n'
+            '        time.sleep(0.05)\n'
+            '    except Exception:\n'
+            '        pass\n'
+        )
+        bridge3 = _MockBridge()
+        res3 = json.loads(run_user_script("t8c", "timeout_loop.py", swallow_timeout_script, bridge3, "tab_1", 200))
+        self.assertEqual(res3["status"], "FAILED", msg=res3)
+        self.assertIn("TimeoutError", res3["message"])
+
+    def test_original_btc_automation_script_executes_and_respects_runtime_limit(self):
+        orig_path = os.path.abspath("public/assets/aistudio/btc_automation__1__ab0546bc.py")
+        if not os.path.exists(orig_path):
+            self.skipTest("Attached user script asset not present")
+        with open(orig_path, "r", encoding="utf-8") as fh:
+            raw = fh.read()
+        bridge = _MockBridge()
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            res = json.loads(
+                run_user_script("t9", "btc_raw.py", raw, bridge, "tab_1", 600, tmp_dir)
+            )
+            self.assertEqual(res["status"], "FAILED", msg=res)
+            self.assertIn("TimeoutError", res["message"])
+            output_lines = [m for lvl, m in bridge.logs if lvl == "OUTPUT"]
+            self.assertTrue(any("Verification RUNNING [OK]" in line for line in output_lines), msg=output_lines)
 
 
 if __name__ == "__main__":

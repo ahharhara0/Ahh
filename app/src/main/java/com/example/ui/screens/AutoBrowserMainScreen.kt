@@ -326,6 +326,46 @@ fun AutoBrowserMainScreen(
                             )
                         }
                     }
+                } else if (!showBrowser && showPanel) {
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        // Keep active & background WebViews mounted at full viewport size behind the editor
+                        WebViewViewport(
+                            tabs = tabs,
+                            activeTabId = activeTabId,
+                            controllerProvider = viewModel::getTabController,
+                            onRetry = viewModel::reload,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                        Surface(
+                            color = MaterialTheme.colorScheme.background,
+                            modifier = Modifier.fillMaxSize()
+                        ) {
+                            AutomationWorkspacePanel(
+                                viewModel = viewModel,
+                                activePanelTab = activePanelTab,
+                                layoutMode = layoutMode,
+                                runningCount = runningCount,
+                                queuedCount = queuedCount,
+                                settingsMaxConcurrency = settings.maxConcurrency,
+                                effectiveConcurrency = effectiveConcurrency,
+                                editorState = editorState,
+                                scriptError = lastScriptError,
+                                isolateSession = isolateSession,
+                                activeTask = activeTask,
+                                tasks = tasks,
+                                logs = logs,
+                                selectedTaskFilter = selectedTaskFilter,
+                                onRun = onRunWithPermissionCheck,
+                                onOpenScripts = { showScriptsSheet = true },
+                                onImportPy = { importPyLauncher.launch(arrayOf("text/*", "application/octet-stream")) },
+                                onOpenSaveAs = { showSaveAsDialog = true },
+                                onOpenDocs = { docsInitialTab = 0; showDocsSheet = true },
+                                onOpenExamples = { docsInitialTab = 1; showDocsSheet = true },
+                                onExportLogsTxt = { exportLogsTxtLauncher.launch("autobrowser_logs.txt") },
+                                onExportLogsJson = { exportLogsJsonLauncher.launch("autobrowser_logs.json") }
+                            )
+                        }
+                    }
                 } else {
                     Column(modifier = Modifier.fillMaxSize()) {
                         if (showBrowser) {

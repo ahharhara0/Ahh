@@ -25,10 +25,14 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.webkit.JavaScriptReplyProxy
 import androidx.webkit.Profile
 import androidx.webkit.ProfileStore
+import androidx.webkit.ScriptHandler
+import androidx.webkit.WebMessageCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import com.example.automation.JsDomScripts
 import com.example.security.UrlSecurityPolicy
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -36,8 +40,11 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.coroutines.resume
 
 /**
@@ -63,6 +70,7 @@ class WebViewTabController(
     sealed class TabWebViewEvent {
         data class PageStarted(val url: String) : TabWebViewEvent()
         data class PageFinished(val url: String, val title: String, val canBack: Boolean, val canFwd: Boolean) : TabWebViewEvent()
+        data class UrlChanged(val url: String, val canBack: Boolean, val canFwd: Boolean) : TabWebViewEvent()
         data class ProgressChanged(val progress: Int, val title: String?) : TabWebViewEvent()
         data class NetworkError(val url: String, val description: String) : TabWebViewEvent()
         data class SslSecurityError(val url: String, val errorCode: Int) : TabWebViewEvent()
@@ -84,12 +92,25 @@ class WebViewTabController(
         data class FindMatchCount(val activeOrdinal: Int, val totalMatches: Int) : TabWebViewEvent()
     }
 
+    private data class RegisteredFrame(
+        val frameId: String,
+        val isTop: Boolean,
+        val href: String,
+        val title: String,
+        val replyProxy: JavaScriptReplyProxy,
+        val updatedAtMs: Long = System.currentTimeMillis()
+    )
+
     private var webView: WebView? = null
     @Volatile
     private var pendingNavigationDeferred: CompletableDeferred<String>? = null
     @Volatile
     var isDestroyed: Boolean = false
         private set
+
+    private var frameScriptHandler: ScriptHandler? = null
+    private val connectedFrames = ConcurrentHashMap<String, RegisteredFrame>()
+    private val pendingFrameRequests = ConcurrentHashMap<String, CompletableDeferred<String>>()
 
     val isTrueMultiProfileIsolated: Boolean
         get() = isMultiProfileSupported() && profileName != Profile.DEFAULT_PROFILE_NAME
@@ -105,6 +126,8 @@ class WebViewTabController(
                     WebViewCompat.setProfile(this, profileName)
                 }
             }
+
+            installCrossOriginFrameBus(this)
 
             settings.apply {
                 javaScriptEnabled = true
@@ -157,6 +180,7 @@ class WebViewTabController(
 
                 override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                     super.onPageStarted(view, url, favicon)
+                    connectedFrames.clear()
                     flushCookies()
                     onStateChanged(TabWebViewEvent.PageStarted(url.orEmpty()))
                 }
@@ -183,6 +207,18 @@ class WebViewTabController(
                     )
                     pendingNavigationDeferred?.complete(finalUrl)
                     pendingNavigationDeferred = null
+                }
+
+                override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
+                    super.doUpdateVisitedHistory(view, url, isReload)
+                    val newUrl = url?.takeIf { it.isNotBlank() } ?: return
+                    onStateChanged(
+                        TabWebViewEvent.UrlChanged(
+                            url = newUrl,
+                            canBack = view?.canGoBack() == true,
+                            canFwd = view?.canGoForward() == true
+                        )
+                    )
                 }
 
                 override fun onReceivedError(
@@ -399,17 +435,140 @@ class WebViewTabController(
         }
     }
 
+    private fun installCrossOriginFrameBus(wv: WebView) {
+        runCatching {
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER) &&
+                WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)
+            ) {
+                WebViewCompat.addWebMessageListener(
+                    wv,
+                    "__abFrameBus",
+                    setOf("*")
+                ) { _, message, sourceOrigin, isMainFrame, replyProxy ->
+                    val raw = message.data ?: return@addWebMessageListener
+                    runCatching {
+                        val obj = JSONObject(raw)
+                        when (obj.optString("type")) {
+                            "ab_hello" -> {
+                                val fid = obj.optString("frameId")
+                                if (fid.isNotBlank()) {
+                                    val href = obj.optString("href").ifBlank { sourceOrigin.toString() }
+                                    connectedFrames[fid] = RegisteredFrame(
+                                        frameId = fid,
+                                        isTop = obj.optBoolean("isTop", isMainFrame),
+                                        href = href,
+                                        title = obj.optString("title"),
+                                        replyProxy = replyProxy
+                                    )
+                                }
+                            }
+                            "ab_reply" -> {
+                                val reqId = obj.optString("reqId")
+                                val resultJson = obj.optString("resultJson")
+                                if (reqId.isNotBlank() && resultJson.isNotBlank()) {
+                                    pendingFrameRequests.remove(reqId)?.complete(resultJson)
+                                }
+                            }
+                        }
+                    }
+                }
+                frameScriptHandler = WebViewCompat.addDocumentStartJavaScript(
+                    wv,
+                    JsDomScripts.frameAgentScript(),
+                    setOf("*")
+                )
+            }
+        }
+    }
+
+    fun hasConnectedChildFrames(): Boolean = connectedFrames.values.any { !it.isTop }
+
+    suspend fun dispatchToCrossOriginFrame(
+        iframeSrcHint: String,
+        iframeTitleHint: String,
+        action: String,
+        selector: String,
+        index: Int,
+        extraFields: Map<String, Any?> = emptyMap(),
+        timeoutMs: Long = 6_000L
+    ): String? {
+        if (isDestroyed) return null
+        val childFrames = connectedFrames.values.filter { !it.isTop }
+        if (childFrames.isEmpty()) return null
+
+        val cleanSrc = iframeSrcHint.trim()
+        val srcHost = runCatching { Uri.parse(cleanSrc).host.orEmpty() }.getOrDefault("")
+        val candidates = buildList {
+            if (cleanSrc.isNotBlank()) {
+                childFrames.filter { it.href == cleanSrc || it.href.startsWith(cleanSrc.substringBefore('#')) }
+                    .forEach { add(it) }
+                if (isEmpty() && srcHost.isNotBlank()) {
+                    childFrames.filter { it.href.contains(srcHost, ignoreCase = true) }.forEach { add(it) }
+                }
+            }
+            if (isEmpty() && iframeTitleHint.isNotBlank()) {
+                childFrames.filter { it.title.equals(iframeTitleHint, ignoreCase = true) }.forEach { add(it) }
+            }
+            if (isEmpty()) {
+                // Fallback to the most recently registered child frame
+                childFrames.sortedByDescending { it.updatedAtMs }.forEach { add(it) }
+            }
+        }.distinctBy { it.frameId }
+
+        val target = candidates.firstOrNull() ?: return null
+        val reqId = "fr_${UUID.randomUUID().toString().take(12)}"
+        val req = JSONObject().apply {
+            put("reqId", reqId)
+            put("action", action)
+            put("selector", selector)
+            put("index", index)
+            extraFields.forEach { (k, v) -> put(k, v ?: JSONObject.NULL) }
+        }
+        val deferred = CompletableDeferred<String>()
+        pendingFrameRequests[reqId] = deferred
+        return try {
+            withContext(Dispatchers.Main) {
+                target.replyProxy.postMessage(req.toString())
+            }
+            withTimeout(timeoutMs.coerceIn(500L, 15_000L)) {
+                deferred.await()
+            }
+        } catch (_: Throwable) {
+            pendingFrameRequests.remove(reqId)
+            null
+        }
+    }
+
     /**
-     * Dispatches a real Android MotionEvent tap at view coordinates (cssX * scale, cssY * scale),
-     * producing genuine isTrusted=true input events when WebView is attached and laid out.
+     * Dispatches a real Android MotionEvent tap at CSS viewport coordinates (cssX, cssY),
+     * mapping accurately using actual CSS viewport width/height when available so taps hit
+     * exact targets even under wide viewport or zoom scaling.
      */
-    suspend fun dispatchRealTouch(cssX: Float, cssY: Float): Boolean = withContext(Dispatchers.Main) {
+    suspend fun dispatchRealTouch(
+        cssX: Float,
+        cssY: Float,
+        viewportWidthCss: Float = 0f,
+        viewportHeightCss: Float = 0f
+    ): Boolean = withContext(Dispatchers.Main) {
         if (isDestroyed) return@withContext false
         val wv = getOrCreateWebView()
         if (wv.width <= 0 || wv.height <= 0) return@withContext false
-        val density = context.resources.displayMetrics.density
-        val viewX = (cssX * density).coerceIn(1f, (wv.width - 1).toFloat())
-        val viewY = (cssY * density).coerceIn(1f, (wv.height - 1).toFloat())
+        val rawX = if (viewportWidthCss > 1f) {
+            (cssX / viewportWidthCss) * wv.width.toFloat()
+        } else {
+            @Suppress("DEPRECATION")
+            val scale = wv.scale.takeIf { it > 0.1f } ?: context.resources.displayMetrics.density
+            cssX * scale
+        }
+        val rawY = if (viewportHeightCss > 1f) {
+            (cssY / viewportHeightCss) * wv.height.toFloat()
+        } else {
+            @Suppress("DEPRECATION")
+            val scale = wv.scale.takeIf { it > 0.1f } ?: context.resources.displayMetrics.density
+            cssY * scale
+        }
+        val viewX = rawX.coerceIn(1f, (wv.width - 1).toFloat())
+        val viewY = rawY.coerceIn(1f, (wv.height - 1).toFloat())
         val downTime = SystemClock.uptimeMillis()
         val down = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, viewX, viewY, 0)
         val up = MotionEvent.obtain(downTime, downTime + 45L, MotionEvent.ACTION_UP, viewX, viewY, 0)
@@ -527,6 +686,11 @@ class WebViewTabController(
         isDestroyed = true
         pendingNavigationDeferred?.cancel()
         pendingNavigationDeferred = null
+        pendingFrameRequests.values.forEach { it.cancel() }
+        pendingFrameRequests.clear()
+        connectedFrames.clear()
+        runCatching { frameScriptHandler?.remove() }
+        frameScriptHandler = null
         webView?.apply {
             stopLoading()
             clearHistory()

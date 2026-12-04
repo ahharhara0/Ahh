@@ -24,6 +24,18 @@ class WebViewAutomationBackend(
     override val type: BackendType = BackendType.WEBVIEW
     override val displayName: String = "Android WebView Engine"
 
+    private data class FrameInspection(
+        val found: Boolean,
+        val sameOrigin: Boolean,
+        val src: String,
+        val title: String,
+        val left: Double,
+        val top: Double,
+        val vw: Double,
+        val vh: Double,
+        val targetSelector: String
+    )
+
     override fun checkAvailability(): BackendAvailability = BackendAvailability.Available
 
     override fun createBridge(
@@ -94,6 +106,124 @@ class WebViewAutomationBackend(
                 }
             }
 
+            private suspend fun inspectFrameIfNeeded(
+                controller: com.example.browser.WebViewTabController,
+                selector: String
+            ): FrameInspection? {
+                if (!selector.startsWith("__ab_frame__:")) return null
+                val spec = runCatching { JSONObject(selector.removePrefix("__ab_frame__:")) }.getOrNull() ?: return null
+                val framesArr = spec.optJSONArray("frames") ?: return null
+                if (framesArr.length() == 0) return null
+                val firstFrame = framesArr.optString(0)
+                val targetRaw = spec.optString("target")
+                val nextTarget = if (framesArr.length() == 1) {
+                    targetRaw
+                } else {
+                    val rest = JSONArray()
+                    for (i in 1 until framesArr.length()) rest.put(framesArr.optString(i))
+                    "__ab_frame__:" + JSONObject().put("frames", rest).put("target", targetRaw).toString()
+                }
+
+                val raw = unwrapEvalResult(controller.evaluateJs(JsDomScripts.inspectFrameTarget(firstFrame)))
+                val json = runCatching { JSONObject(raw) }.getOrNull()
+                    ?: return FrameInspection(false, false, "", "", 0.0, 0.0, 0.0, 0.0, nextTarget)
+                val found = json.optBoolean("found", false)
+                if (!found) {
+                    return FrameInspection(false, false, "", "", 0.0, 0.0, 0.0, 0.0, nextTarget)
+                }
+                val rect = json.optJSONObject("rect")
+                return FrameInspection(
+                    found = true,
+                    sameOrigin = json.optBoolean("sameOrigin", false),
+                    src = json.optString("src"),
+                    title = json.optString("title"),
+                    left = rect?.optDouble("left", 0.0) ?: 0.0,
+                    top = rect?.optDouble("top", 0.0) ?: 0.0,
+                    vw = json.optDouble("vw", 0.0),
+                    vh = json.optDouble("vh", 0.0),
+                    targetSelector = nextTarget
+                )
+            }
+
+            private suspend fun queryDomState(
+                controller: com.example.browser.WebViewTabController,
+                selector: String,
+                index: Int
+            ): JSONObject {
+                val frameInfo = inspectFrameIfNeeded(controller, selector)
+                if (frameInfo != null) {
+                    if (!frameInfo.found) {
+                        return JSONObject().put("count", 0).put("found", false).put("checked", false)
+                    }
+                    if (!frameInfo.sameOrigin) {
+                        val reply = controller.dispatchToCrossOriginFrame(
+                            iframeSrcHint = frameInfo.src,
+                            iframeTitleHint = frameInfo.title,
+                            action = "queryState",
+                            selector = frameInfo.targetSelector,
+                            index = index
+                        ) ?: return JSONObject().put("count", 0).put("found", false).put("checked", false)
+                        return runCatching { JSONObject(reply) }.getOrElse {
+                            JSONObject().put("count", 0).put("found", false).put("checked", false)
+                        }
+                    }
+                }
+                val raw = unwrapEvalResult(controller.evaluateJs(JsDomScripts.queryState(selector, index)))
+                return JSONObject(raw)
+            }
+
+            private suspend fun runDomAction(
+                controller: com.example.browser.WebViewTabController,
+                selector: String,
+                index: Int,
+                action: String,
+                extraFields: Map<String, Any?> = emptyMap(),
+                mainFrameJs: () -> String
+            ): String {
+                val frameInfo = inspectFrameIfNeeded(controller, selector)
+                if (frameInfo != null && !frameInfo.sameOrigin) {
+                    if (!frameInfo.found) {
+                        return when (action) {
+                            "boundingBox" -> okJson(null)
+                            "allTextContents" -> okJson(JSONArray())
+                            else -> errJson("ElementNotFound", "Frame not found for selector: $selector")
+                        }
+                    }
+                    val reply = controller.dispatchToCrossOriginFrame(
+                        iframeSrcHint = frameInfo.src,
+                        iframeTitleHint = frameInfo.title,
+                        action = action,
+                        selector = frameInfo.targetSelector,
+                        index = index,
+                        extraFields = extraFields
+                    ) ?: return when (action) {
+                        "boundingBox" -> okJson(null)
+                        "allTextContents" -> okJson(JSONArray())
+                        else -> errJson("ElementNotFound", "Cross-origin iframe channel not ready yet for selector: $selector")
+                    }
+
+                    if (action == "boundingBox" || action == "elementCenter") {
+                        return runCatching {
+                            val obj = JSONObject(reply)
+                            val valObj = obj.optJSONObject("value")
+                            if (obj.optBoolean("ok", false) && valObj != null) {
+                                valObj.put("x", valObj.optDouble("x", 0.0) + frameInfo.left)
+                                valObj.put("y", valObj.optDouble("y", 0.0) + frameInfo.top)
+                                if (action == "elementCenter") {
+                                    valObj.put("vw", frameInfo.vw)
+                                    valObj.put("vh", frameInfo.vh)
+                                }
+                                obj.toString()
+                            } else {
+                                reply
+                            }
+                        }.getOrDefault(reply)
+                    }
+                    return reply
+                }
+                return unwrapEvalResult(controller.evaluateJs(mainFrameJs()))
+            }
+
             private suspend fun waitForDomCondition(
                 controller: com.example.browser.WebViewTabController,
                 selector: String,
@@ -105,8 +235,7 @@ class WebViewAutomationBackend(
                 withTimeout(timeoutMs) {
                     while (true) {
                         if (isCancelledFn()) throw kotlinx.coroutines.CancellationException("Stopped")
-                        val raw = unwrapEvalResult(controller.evaluateJs(JsDomScripts.queryState(selector, index)))
-                        val json = JSONObject(raw)
+                        val json = queryDomState(controller, selector, index)
                         if (json.has("error")) {
                             throw IllegalArgumentException(json.optString("error"))
                         }
@@ -294,7 +423,15 @@ class WebViewAutomationBackend(
                     return errJson("Security", check.exceptionOrNull()?.message ?: "Script blocked")
                 }
                 return runTabCommand(tabId) { controller ->
-                    unwrapEvalResult(controller.evaluateJs(JsDomScripts.evalOnElement(selector, index, script, argJson)))
+                    runDomAction(
+                        controller = controller,
+                        selector = selector,
+                        index = index,
+                        action = "evalOnElement",
+                        extraFields = mapOf("script" to script, "argJson" to argJson)
+                    ) {
+                        JsDomScripts.evalOnElement(selector, index, script, argJson)
+                    }
                 }
             }
 
@@ -369,7 +506,9 @@ class WebViewAutomationBackend(
                 val resolvedTimeout = resolveTimeout(timeoutMs)
                 return runTabCommand(tabId) { controller ->
                     waitForDomCondition(controller, selector, index, requireVisible = true, requireHidden = false, timeoutMs = resolvedTimeout)
-                    unwrapEvalResult(controller.evaluateJs(JsDomScripts.click(selector, index)))
+                    runDomAction(controller, selector, index, "click") {
+                        JsDomScripts.click(selector, index)
+                    }
                 }
             }
 
@@ -377,7 +516,9 @@ class WebViewAutomationBackend(
                 val resolvedTimeout = resolveTimeout(timeoutMs)
                 return runTabCommand(tabId) { controller ->
                     waitForDomCondition(controller, selector, index, requireVisible = true, requireHidden = false, timeoutMs = resolvedTimeout)
-                    val centerRaw = unwrapEvalResult(controller.evaluateJs(JsDomScripts.elementCenter(selector, index)))
+                    val centerRaw = runDomAction(controller, selector, index, "elementCenter") {
+                        JsDomScripts.elementCenter(selector, index)
+                    }
                     val centerJson = JSONObject(centerRaw)
                     if (!centerJson.optBoolean("ok", false)) {
                         return@runTabCommand centerRaw
@@ -385,8 +526,12 @@ class WebViewAutomationBackend(
                     val pt = centerJson.getJSONObject("value")
                     val x = pt.getDouble("x").toFloat()
                     val y = pt.getDouble("y").toFloat()
-                    val dispatched = controller.dispatchRealTouch(x, y)
-                    if (dispatched) okJson(true) else unwrapEvalResult(controller.evaluateJs(JsDomScripts.click(selector, index)))
+                    val vw = pt.optDouble("vw", 0.0).toFloat()
+                    val vh = pt.optDouble("vh", 0.0).toFloat()
+                    val dispatched = controller.dispatchRealTouch(x, y, vw, vh)
+                    if (dispatched) okJson(true) else runDomAction(controller, selector, index, "click") {
+                        JsDomScripts.click(selector, index)
+                    }
                 }
             }
 
@@ -394,7 +539,9 @@ class WebViewAutomationBackend(
                 val resolvedTimeout = resolveTimeout(timeoutMs)
                 return runTabCommand(tabId) { controller ->
                     waitForDomCondition(controller, selector, index, requireVisible = true, requireHidden = false, timeoutMs = resolvedTimeout)
-                    unwrapEvalResult(controller.evaluateJs(JsDomScripts.fill(selector, index, value)))
+                    runDomAction(controller, selector, index, "fill", mapOf("value" to value)) {
+                        JsDomScripts.fill(selector, index, value)
+                    }
                 }
             }
 
@@ -402,7 +549,9 @@ class WebViewAutomationBackend(
                 val resolvedTimeout = resolveTimeout(timeoutMs)
                 return runTabCommand(tabId) { controller ->
                     waitForDomCondition(controller, selector, index, requireVisible = true, requireHidden = false, timeoutMs = resolvedTimeout)
-                    unwrapEvalResult(controller.evaluateJs(JsDomScripts.clearInput(selector, index)))
+                    runDomAction(controller, selector, index, "fill", mapOf("value" to "")) {
+                        JsDomScripts.clearInput(selector, index)
+                    }
                 }
             }
 
@@ -412,13 +561,18 @@ class WebViewAutomationBackend(
                     waitForDomCondition(controller, selector, index, requireVisible = true, requireHidden = false, timeoutMs = resolvedTimeout)
                     val stepDelay = delayMs.coerceIn(0L, 250L)
                     if (stepDelay == 0L) {
-                        unwrapEvalResult(controller.evaluateJs(JsDomScripts.fill(selector, index, value)))
+                        runDomAction(controller, selector, index, "fill", mapOf("value" to value)) {
+                            JsDomScripts.fill(selector, index, value)
+                        }
                     } else {
                         val builder = StringBuilder()
                         for (ch in value) {
                             if (isCancelledFn()) return@runTabCommand errJson("Cancelled", "Stopped")
                             builder.append(ch)
-                            controller.evaluateJs(JsDomScripts.fill(selector, index, builder.toString()))
+                            val partial = builder.toString()
+                            runDomAction(controller, selector, index, "fill", mapOf("value" to partial)) {
+                                JsDomScripts.fill(selector, index, partial)
+                            }
                             delay(stepDelay)
                         }
                         okJson(true)
@@ -432,7 +586,9 @@ class WebViewAutomationBackend(
                     if (selector.isNotBlank()) {
                         waitForDomCondition(controller, selector, index, requireVisible = true, requireHidden = false, timeoutMs = resolvedTimeout)
                     }
-                    unwrapEvalResult(controller.evaluateJs(JsDomScripts.pressKey(selector, index, key)))
+                    runDomAction(controller, selector, index, "pressKey", mapOf("key" to key)) {
+                        JsDomScripts.pressKey(selector, index, key)
+                    }
                 }
             }
 
@@ -440,7 +596,9 @@ class WebViewAutomationBackend(
                 val resolvedTimeout = resolveTimeout(timeoutMs)
                 return runTabCommand(tabId) { controller ->
                     waitForDomCondition(controller, selector, index, requireVisible = true, requireHidden = false, timeoutMs = resolvedTimeout)
-                    unwrapEvalResult(controller.evaluateJs(JsDomScripts.hover(selector, index)))
+                    runDomAction(controller, selector, index, "hover") {
+                        JsDomScripts.hover(selector, index)
+                    }
                 }
             }
 
@@ -448,7 +606,9 @@ class WebViewAutomationBackend(
                 val resolvedTimeout = resolveTimeout(timeoutMs)
                 return runTabCommand(tabId) { controller ->
                     waitForDomCondition(controller, selector, index, requireVisible = true, requireHidden = false, timeoutMs = resolvedTimeout)
-                    unwrapEvalResult(controller.evaluateJs(JsDomScripts.selectOption(selector, index, value)))
+                    runDomAction(controller, selector, index, "selectOption", mapOf("value" to value)) {
+                        JsDomScripts.selectOption(selector, index, value)
+                    }
                 }
             }
 
@@ -456,13 +616,14 @@ class WebViewAutomationBackend(
                 val resolvedTimeout = resolveTimeout(timeoutMs)
                 return runTabCommand(tabId) { controller ->
                     waitForDomCondition(controller, selector, index, requireVisible = true, requireHidden = false, timeoutMs = resolvedTimeout)
-                    unwrapEvalResult(controller.evaluateJs(JsDomScripts.setChecked(selector, index, checked)))
+                    runDomAction(controller, selector, index, "setChecked", mapOf("checked" to checked)) {
+                        JsDomScripts.setChecked(selector, index, checked)
+                    }
                 }
             }
 
             override fun isChecked(tabId: String, selector: String, index: Int): String = runTabCommand(tabId) { controller ->
-                val raw = unwrapEvalResult(controller.evaluateJs(JsDomScripts.queryState(selector, index)))
-                val checked = JSONObject(raw).optBoolean("checked", false)
+                val checked = queryDomState(controller, selector, index).optBoolean("checked", false)
                 okJson(checked)
             }
 
@@ -470,19 +631,25 @@ class WebViewAutomationBackend(
                 val resolvedTimeout = resolveTimeout(timeoutMs)
                 return runTabCommand(tabId) { controller ->
                     waitForDomCondition(controller, selector, index, requireVisible = false, requireHidden = false, timeoutMs = resolvedTimeout)
-                    unwrapEvalResult(controller.evaluateJs(JsDomScripts.inputValue(selector, index)))
+                    runDomAction(controller, selector, index, "inputValue") {
+                        JsDomScripts.inputValue(selector, index)
+                    }
                 }
             }
 
             override fun boundingBox(tabId: String, selector: String, index: Int): String = runTabCommand(tabId) { controller ->
-                unwrapEvalResult(controller.evaluateJs(JsDomScripts.boundingBox(selector, index)))
+                runDomAction(controller, selector, index, "boundingBox") {
+                    JsDomScripts.boundingBox(selector, index)
+                }
             }
 
             override fun scrollIntoView(tabId: String, selector: String, index: Int, timeoutMs: Long): String {
                 val resolvedTimeout = resolveTimeout(timeoutMs)
                 return runTabCommand(tabId) { controller ->
                     waitForDomCondition(controller, selector, index, requireVisible = false, requireHidden = false, timeoutMs = resolvedTimeout)
-                    unwrapEvalResult(controller.evaluateJs(JsDomScripts.scrollIntoView(selector, index)))
+                    runDomAction(controller, selector, index, "scrollIntoView") {
+                        JsDomScripts.scrollIntoView(selector, index)
+                    }
                 }
             }
 
@@ -490,7 +657,9 @@ class WebViewAutomationBackend(
                 val resolvedTimeout = resolveTimeout(timeoutMs)
                 return runTabCommand(tabId) { controller ->
                     waitForDomCondition(controller, selector, index, requireVisible = false, requireHidden = false, timeoutMs = resolvedTimeout)
-                    unwrapEvalResult(controller.evaluateJs(JsDomScripts.textContent(selector, index)))
+                    runDomAction(controller, selector, index, "textContent") {
+                        JsDomScripts.textContent(selector, index)
+                    }
                 }
             }
 
@@ -498,7 +667,9 @@ class WebViewAutomationBackend(
                 val resolvedTimeout = resolveTimeout(timeoutMs)
                 return runTabCommand(tabId) { controller ->
                     waitForDomCondition(controller, selector, index, requireVisible = false, requireHidden = false, timeoutMs = resolvedTimeout)
-                    unwrapEvalResult(controller.evaluateJs(JsDomScripts.innerText(selector, index)))
+                    runDomAction(controller, selector, index, "innerText") {
+                        JsDomScripts.innerText(selector, index)
+                    }
                 }
             }
 
@@ -506,30 +677,31 @@ class WebViewAutomationBackend(
                 val resolvedTimeout = resolveTimeout(timeoutMs)
                 return runTabCommand(tabId) { controller ->
                     waitForDomCondition(controller, selector, index, requireVisible = false, requireHidden = false, timeoutMs = resolvedTimeout)
-                    unwrapEvalResult(controller.evaluateJs(JsDomScripts.getAttribute(selector, index, name)))
+                    runDomAction(controller, selector, index, "getAttribute", mapOf("attrName" to name)) {
+                        JsDomScripts.getAttribute(selector, index, name)
+                    }
                 }
             }
 
             override fun count(tabId: String, selector: String): String = runTabCommand(tabId) { controller ->
-                val raw = unwrapEvalResult(controller.evaluateJs(JsDomScripts.queryState(selector, 0)))
-                val count = JSONObject(raw).optInt("count", 0)
+                val count = queryDomState(controller, selector, 0).optInt("count", 0)
                 okJson(count)
             }
 
             override fun isVisible(tabId: String, selector: String, index: Int): String = runTabCommand(tabId) { controller ->
-                val raw = unwrapEvalResult(controller.evaluateJs(JsDomScripts.queryState(selector, index)))
-                val visible = JSONObject(raw).optBoolean("visible", false)
+                val visible = queryDomState(controller, selector, index).optBoolean("visible", false)
                 okJson(visible)
             }
 
             override fun isEnabled(tabId: String, selector: String, index: Int): String = runTabCommand(tabId) { controller ->
-                val raw = unwrapEvalResult(controller.evaluateJs(JsDomScripts.queryState(selector, index)))
-                val enabled = JSONObject(raw).optBoolean("enabled", false)
+                val enabled = queryDomState(controller, selector, index).optBoolean("enabled", false)
                 okJson(enabled)
             }
 
             override fun allTextContents(tabId: String, selector: String): String = runTabCommand(tabId) { controller ->
-                unwrapEvalResult(controller.evaluateJs(JsDomScripts.allTextContents(selector)))
+                runDomAction(controller, selector, 0, "allTextContents") {
+                    JsDomScripts.allTextContents(selector)
+                }
             }
 
             override fun extractLinks(tabId: String): String = runTabCommand(tabId) { controller ->
@@ -565,11 +737,48 @@ class WebViewAutomationBackend(
             }
 
             override fun mouseMove(tabId: String, x: Double, y: Double): String = runTabCommand(tabId) { controller ->
-                unwrapEvalResult(controller.evaluateJs(JsDomScripts.mouseMove(x, y)))
+                val res = unwrapEvalResult(controller.evaluateJs(JsDomScripts.mouseMove(x, y)))
+                if (controller.hasConnectedChildFrames()) {
+                    runCatching {
+                        val previewInfo = JSONObject(
+                            unwrapEvalResult(
+                                controller.evaluateJs(
+                                    JsDomScripts.inspectFrameTarget("iframe[title=\"Preview\"], ms-applet-viewer iframe")
+                                )
+                            )
+                        )
+                        if (previewInfo.optBoolean("found", false) && !previewInfo.optBoolean("sameOrigin", true)) {
+                            val rect = previewInfo.optJSONObject("rect")
+                            val relX = (x - (rect?.optDouble("left", 0.0) ?: 0.0)).coerceAtLeast(10.0)
+                            val relY = (y - (rect?.optDouble("top", 0.0) ?: 0.0)).coerceAtLeast(10.0)
+                            controller.dispatchToCrossOriginFrame(
+                                iframeSrcHint = previewInfo.optString("src"),
+                                iframeTitleHint = previewInfo.optString("title"),
+                                action = "mouseMove",
+                                selector = "",
+                                index = 0,
+                                extraFields = mapOf("x" to relX, "y" to relY),
+                                timeoutMs = 1_500L
+                            )
+                        }
+                    }
+                }
+                res
             }
 
             override fun mouseClick(tabId: String, x: Double, y: Double): String = runTabCommand(tabId) { controller ->
-                val tapped = controller.dispatchRealTouch(x.toFloat(), y.toFloat())
+                val sizeJson = runCatching {
+                    JSONObject(
+                        unwrapEvalResult(
+                            controller.evaluateJs(
+                                JsDomScripts.evalUserScript("() => ({ vw: window.innerWidth, vh: window.innerHeight })")
+                            )
+                        )
+                    ).optJSONObject("value")
+                }.getOrNull()
+                val vw = sizeJson?.optDouble("vw", 0.0)?.toFloat() ?: 0f
+                val vh = sizeJson?.optDouble("vh", 0.0)?.toFloat() ?: 0f
+                val tapped = controller.dispatchRealTouch(x.toFloat(), y.toFloat(), vw, vh)
                 okJson(tapped)
             }
 

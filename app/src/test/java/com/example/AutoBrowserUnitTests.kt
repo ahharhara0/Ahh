@@ -297,4 +297,32 @@ class AutoBrowserUnitTests {
         val evalOnElJs = JsDomScripts.evalOnElement("#submit", 0, "el => el.scrollIntoView()", "null")
         assertTrue(evalOnElJs.contains("__fn(el, null)"))
     }
+
+    @Test
+    fun `cross-origin frame agent script and react-touch dom helpers include required bridges`() {
+        val frameInspectJs = JsDomScripts.inspectFrameTarget("iframe[title=\"Preview\"]")
+        assertTrue(frameInspectJs.contains("sameOrigin"))
+        assertTrue(frameInspectJs.contains("window.innerWidth"))
+
+        val agentJs = JsDomScripts.frameAgentScript()
+        assertTrue(agentJs.contains("__abFrameBus"))
+        assertTrue(agentJs.contains("ab_hello"))
+        assertTrue(agentJs.contains("ab_reply"))
+        assertTrue(agentJs.contains("_valueTracker"))
+        assertTrue(agentJs.contains("aria-checked"))
+        assertTrue(agentJs.contains("PointerEvent"))
+
+        val fillJs = JsDomScripts.fill("#target-address-input", 0, "1PWo3")
+        assertTrue(fillJs.contains("_valueTracker"))
+
+        val centerJs = JsDomScripts.elementCenter("button.launch-button", 0)
+        assertTrue(centerJs.contains("vw:"))
+        assertTrue(centerJs.contains("vh:"))
+
+        val moveJs = JsDomScripts.mouseMove(120.0, 240.0)
+        assertTrue(moveJs.contains("PointerEvent"))
+
+        val checkJs = JsDomScripts.setChecked("#authorization-checkbox", 0, true)
+        assertTrue(checkJs.contains("aria-checked"))
+    }
 }

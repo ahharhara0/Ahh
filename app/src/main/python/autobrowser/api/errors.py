@@ -23,3 +23,7 @@ class SecurityBlockedError(AutomationError):
 
 class TaskCancelledError(BaseException):
     """Raised when the user or system cancels or stops the running task."""
+
+
+class ScriptTimeoutError(BaseException):
+    """Raised when the overall script execution exceeds its hard runtime limit."""

@@ -57,8 +57,23 @@ class RoomScriptRepository(private val dao: ScriptDao) : ScriptRepository {
     override val scripts: Flow<List<ScriptEntity>> = dao.observeAllScripts()
 
     override suspend fun seedDefaultsIfEmpty() {
-        if (dao.count() > 0) return
         val now = System.currentTimeMillis()
+        val btcTemplate = ScriptEntity(
+            id = "template_btc_automation",
+            name = "btc_automation_android.py",
+            folder = "Templates",
+            code = com.example.editor.BTC_AUTOMATION_ANDROID_SCRIPT,
+            isTemplate = true,
+            createdAt = now - 4000,
+            updatedAt = now - 4000
+        )
+        if (dao.count() > 0) {
+            val existingBtc = dao.getById("template_btc_automation")
+            if (existingBtc == null || existingBtc.isTemplate) {
+                dao.upsert(btcTemplate)
+            }
+            return
+        }
         dao.upsertAll(
             listOf(
                 ScriptEntity(
@@ -135,7 +150,8 @@ class RoomScriptRepository(private val dao: ScriptDao) : ScriptRepository {
                     isTemplate = true,
                     createdAt = now - 3000,
                     updatedAt = now - 3000
-                )
+                ),
+                btcTemplate
             )
         )
     }

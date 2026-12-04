@@ -2,6 +2,7 @@
 
 import builtins
 import json
+import logging as _stdlib_logging
 import os
 import re
 import signal
@@ -21,6 +22,7 @@ from autobrowser.api.errors import (
     AutomationError,
     ElementNotFoundError,
     NavigationError,
+    ScriptTimeoutError,
     SecurityBlockedError,
     TaskCancelledError,
     TimeoutError,
@@ -51,7 +53,7 @@ class _SafeTimeProxy:
                 raise TaskCancelledError("Execution stopped during sleep.")
             elapsed_ms = (_stdlib_time.monotonic() - self._start_mono) * 1000.0
             if self._timeout_ms > 0 and elapsed_ms > self._timeout_ms:
-                raise TimeoutError(f"Script exceeded maximum runtime limit ({self._timeout_ms} ms).")
+                raise ScriptTimeoutError(f"Script exceeded maximum runtime limit ({self._timeout_ms} ms).")
             step = min(remaining, 0.1)
             _stdlib_time.sleep(step)
             remaining -= step
@@ -245,7 +247,7 @@ def run_user_script(
                 raise TaskCancelledError("Execution stopped by user.")
             elapsed_ms = (_stdlib_time.monotonic() - start_mono) * 1000.0
             if script_timeout_ms > 0 and elapsed_ms > script_timeout_ms:
-                raise TimeoutError(f"Script exceeded maximum runtime limit ({script_timeout_ms} ms).")
+                raise ScriptTimeoutError(f"Script exceeded maximum runtime limit ({script_timeout_ms} ms).")
         return _trace_hook
 
     namespace = {
@@ -271,17 +273,40 @@ def run_user_script(
         "input": _non_interactive_input,
     }
 
+    root_logger = _stdlib_logging.getLogger()
+    saved_root_handlers = list(root_logger.handlers)
+    saved_root_level = root_logger.level
+    root_logger.handlers.clear()
+
     previous_trace = sys.gettrace()
     try:
         compiled = compile(code, script_name, "exec")
         sys.settrace(_trace_hook)
         exec(compiled, namespace, namespace)
+        for h in list(root_logger.handlers):
+            try:
+                h.flush()
+            except Exception:
+                pass
         _stdout_router.flush()
         _stderr_router.flush()
         return json.dumps({"status": "COMPLETED", "message": "Script completed successfully."})
-    except TaskCancelledError as cancel_err:
+    except (TaskCancelledError, ScriptTimeoutError) as stop_err:
+        for h in list(root_logger.handlers):
+            try:
+                h.flush()
+            except Exception:
+                pass
         _stdout_router.flush()
-        return json.dumps({"status": "CANCELLED", "message": str(cancel_err)})
+        if isinstance(stop_err, ScriptTimeoutError):
+            tb_str = tb_module.format_exc()
+            line_no = _extract_user_line(stop_err.__traceback__, script_name)
+            msg = f"TimeoutError: {stop_err}"
+            kotlin_bridge.onPythonError(line_no or -1, msg, tb_str)
+            return json.dumps(
+                {"status": "FAILED", "message": msg, "lineNumber": line_no, "traceback": tb_str}
+            )
+        return json.dumps({"status": "CANCELLED", "message": str(stop_err)})
     except (ImportError, ModuleNotFoundError) as imp_err:
         _stdout_router.flush()
         tb_str = tb_module.format_exc()
@@ -313,6 +338,14 @@ def run_user_script(
         )
     finally:
         sys.settrace(previous_trace)
+        for h in list(root_logger.handlers):
+            try:
+                h.flush()
+                h.close()
+            except Exception:
+                pass
+        root_logger.handlers[:] = saved_root_handlers
+        root_logger.setLevel(saved_root_level)
         sys.argv = prev_argv
         if prev_cwd is not None:
             try:
