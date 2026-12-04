@@ -54,6 +54,7 @@ class PythonRuntimeManager(
         }
 
         ensureStarted()
+        val workspaceDir = java.io.File(context.filesDir, "python_workspace").apply { mkdirs() }.absolutePath
         val py = Python.getInstance()
         val runnerModule = py.getModule("autobrowser.runtime.runner")
         val rawResult = runnerModule.callAttr(
@@ -63,7 +64,8 @@ class PythonRuntimeManager(
             code,
             bridge,
             defaultTabId,
-            scriptTimeoutMs
+            scriptTimeoutMs,
+            workspaceDir
         ).toString()
 
         runCatching {

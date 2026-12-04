@@ -29,7 +29,9 @@ interface PythonBridgeCallback {
     fun goForward(tabId: String): String
     fun screenshot(tabId: String, path: String): String
     fun evaluate(tabId: String, script: String): String
+    fun evaluateOnElement(tabId: String, selector: String, index: Int, script: String, argJson: String): String
     fun waitForSelector(tabId: String, selector: String, state: String, timeoutMs: Long): String
+    fun waitForSelectorIndex(tabId: String, selector: String, index: Int, state: String, timeoutMs: Long): String
     fun waitForNavigation(tabId: String, timeoutMs: Long): String
     fun waitForUrl(tabId: String, pattern: String, timeoutMs: Long): String
     fun waitForLoadState(tabId: String, timeoutMs: Long): String
@@ -43,6 +45,10 @@ interface PythonBridgeCallback {
     fun hover(tabId: String, selector: String, index: Int, timeoutMs: Long): String
     fun selectOption(tabId: String, selector: String, index: Int, value: String, timeoutMs: Long): String
     fun setChecked(tabId: String, selector: String, index: Int, checked: Boolean, timeoutMs: Long): String
+    fun isChecked(tabId: String, selector: String, index: Int): String
+    fun inputValue(tabId: String, selector: String, index: Int, timeoutMs: Long): String
+    fun boundingBox(tabId: String, selector: String, index: Int): String
+    fun scrollIntoView(tabId: String, selector: String, index: Int, timeoutMs: Long): String
     fun textContent(tabId: String, selector: String, index: Int, timeoutMs: Long): String
     fun innerText(tabId: String, selector: String, index: Int, timeoutMs: Long): String
     fun getAttribute(tabId: String, selector: String, index: Int, name: String, timeoutMs: Long): String
@@ -58,6 +64,8 @@ interface PythonBridgeCallback {
     fun getLocalStorage(tabId: String): String
     fun setLocalStorage(tabId: String, key: String, value: String): String
     fun scrollBy(tabId: String, x: Int, y: Int): String
+    fun mouseMove(tabId: String, x: Double, y: Double): String
+    fun mouseClick(tabId: String, x: Double, y: Double): String
     fun getSecret(alias: String): String
 }
 

@@ -1,4 +1,4 @@
-from autobrowser.api.browser import Browser, SecretsAccessor, sync_playwright
+from autobrowser.api.browser import Browser, BrowserContext, SecretsAccessor, sync_playwright
 from autobrowser.api.errors import (
     AutomationError,
     ElementNotFoundError,
@@ -7,13 +7,16 @@ from autobrowser.api.errors import (
     TaskCancelledError,
     TimeoutError,
 )
-from autobrowser.api.locator import Locator
-from autobrowser.api.page import Page
+from autobrowser.api.locator import FrameLocator, Locator
+from autobrowser.api.page import Mouse, Page
 
 __all__ = [
     "Browser",
+    "BrowserContext",
     "Page",
     "Locator",
+    "FrameLocator",
+    "Mouse",
     "SecretsAccessor",
     "sync_playwright",
     "AutomationError",

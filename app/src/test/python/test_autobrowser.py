@@ -1,8 +1,9 @@
-"""Host Python unit tests verifying autobrowser.api and autobrowser.runtime.runner behavior."""
+"""Host Python unit tests verifying autobrowser.api, playwright.sync_api, and runner behavior."""
 
 import json
 import os
 import sys
+import tempfile
 import threading
 import unittest
 
@@ -19,6 +20,8 @@ class _MockBridge:
         self.logs: list[tuple[str, str]] = []
         self.errors: list[tuple[int, str]] = []
         self.calls: list[tuple] = []
+        self.tabs: dict[str, str] = {"tab_1": "https://example.com/start"}
+        self.input_values: dict[str, str] = {"#target-address-input": "1PWo3JeB9jrGwfHDNpdGK54CRas7fsVzXU"}
 
     def isCancelled(self) -> bool:
         self.checks += 1
@@ -35,7 +38,14 @@ class _MockBridge:
     def onPythonError(self, line: int, message: str, traceback: str) -> None:
         self.errors.append((line, message))
 
+    def currentUrl(self, tab_id: str) -> str:
+        return json.dumps({"ok": True, "value": self.tabs.get(tab_id, "about:blank")})
+
+    def listPages(self) -> str:
+        return json.dumps({"ok": True, "value": list(self.tabs.keys())})
+
     def goto(self, tab_id: str, url: str, timeout_ms: int) -> str:
+        self.tabs[tab_id] = url
         self.calls.append(("goto", tab_id, url, timeout_ms))
         return json.dumps({"ok": True, "value": url})
 
@@ -48,6 +58,7 @@ class _MockBridge:
         return json.dumps({"ok": True, "value": True})
 
     def fill(self, tab_id: str, selector: str, index: int, value: str, timeout_ms: int) -> str:
+        self.input_values[selector] = value
         self.calls.append(("fill", tab_id, selector, index, value, timeout_ms))
         return json.dumps({"ok": True, "value": True})
 
@@ -59,15 +70,61 @@ class _MockBridge:
         self.calls.append(("setChecked", tab_id, selector, index, checked, timeout_ms))
         return json.dumps({"ok": True, "value": True})
 
+    def isChecked(self, tab_id: str, selector: str, index: int) -> str:
+        self.calls.append(("isChecked", tab_id, selector, index))
+        return json.dumps({"ok": True, "value": False})
+
+    def inputValue(self, tab_id: str, selector: str, index: int, timeout_ms: int) -> str:
+        self.calls.append(("inputValue", tab_id, selector, index, timeout_ms))
+        return json.dumps({"ok": True, "value": self.input_values.get(selector, "")})
+
+    def boundingBox(self, tab_id: str, selector: str, index: int) -> str:
+        self.calls.append(("boundingBox", tab_id, selector, index))
+        return json.dumps({"ok": True, "value": {"x": 10.0, "y": 20.0, "width": 120.0, "height": 40.0}})
+
+    def scrollIntoView(self, tab_id: str, selector: str, index: int, timeout_ms: int) -> str:
+        self.calls.append(("scrollIntoView", tab_id, selector, index, timeout_ms))
+        return json.dumps({"ok": True, "value": True})
+
+    def evaluate(self, tab_id: str, script: str) -> str:
+        self.calls.append(("evaluate", tab_id, script))
+        return json.dumps({"ok": True, "value": self.tabs.get(tab_id, "about:blank")})
+
+    def evaluateOnElement(self, tab_id: str, selector: str, index: int, script: str, arg_json: str) -> str:
+        self.calls.append(("evaluateOnElement", tab_id, selector, index, script, arg_json))
+        return json.dumps({"ok": True, "value": True})
+
+    def waitForSelectorIndex(self, tab_id: str, selector: str, index: int, state: str, timeout_ms: int) -> str:
+        self.calls.append(("waitForSelectorIndex", tab_id, selector, index, state, timeout_ms))
+        return json.dumps({"ok": True, "value": True})
+
+    def waitForTimeout(self, ms: int) -> str:
+        self.calls.append(("waitForTimeout", ms))
+        return json.dumps({"ok": True, "value": True})
+
+    def isVisible(self, tab_id: str, selector: str, index: int) -> str:
+        self.calls.append(("isVisible", tab_id, selector, index))
+        return json.dumps({"ok": True, "value": True})
+
+    def isEnabled(self, tab_id: str, selector: str, index: int) -> str:
+        self.calls.append(("isEnabled", tab_id, selector, index))
+        return json.dumps({"ok": True, "value": True})
+
+    def count(self, tab_id: str, selector: str) -> str:
+        self.calls.append(("count", tab_id, selector))
+        return json.dumps({"ok": True, "value": 1})
+
     def textContent(self, tab_id: str, selector: str, index: int, timeout_ms: int) -> str:
         self.calls.append(("textContent", tab_id, selector, index, timeout_ms))
         return json.dumps({"ok": True, "value": "Hello"})
 
     def newPage(self) -> str:
+        self.tabs["tab_2"] = "about:blank"
         self.calls.append(("newPage",))
         return json.dumps({"ok": True, "value": "tab_2"})
 
     def newPageWithOptions(self, url: str, active: bool) -> str:
+        self.tabs["tab_2"] = url or "about:blank"
         self.calls.append(("newPageWithOptions", url, active))
         return json.dumps({"ok": True, "value": "tab_2"})
 
@@ -103,8 +160,13 @@ class _MockBridge:
         self.calls.append(("getLocalStorage", tab_id))
         return json.dumps({"ok": True, "value": {"theme": "dark"}})
 
-    def sleepMs(self, ms: int) -> None:
-        self.calls.append(("sleepMs", ms))
+    def mouseMove(self, tab_id: str, x: float, y: float) -> str:
+        self.calls.append(("mouseMove", tab_id, x, y))
+        return json.dumps({"ok": True, "value": True})
+
+    def mouseClick(self, tab_id: str, x: float, y: float) -> str:
+        self.calls.append(("mouseClick", tab_id, x, y))
+        return json.dumps({"ok": True, "value": True})
 
 
 class AutoBrowserPythonTests(unittest.TestCase):
@@ -141,13 +203,13 @@ class AutoBrowserPythonTests(unittest.TestCase):
         warn_msgs = [msg for lvl, msg in bridge.logs if lvl == "WARN"]
         self.assertTrue(any("Output limit reached" in m for m in warn_msgs))
 
-    def test_playwright_import_error_reports_friendly_hint_and_line(self):
+    def test_missing_package_import_error_reports_friendly_hint_and_line(self):
         bridge = _MockBridge()
-        code = "x = 1\nimport playwright\n"
+        code = "x = 1\nimport nonexistent_pkg_xyz\n"
         res = json.loads(run_user_script("t4", "bad_import.py", code, bridge, "tab_1", 10_000))
         self.assertEqual(res["status"], "FAILED")
         self.assertEqual(res["lineNumber"], 2)
-        self.assertIn("sync_playwright", res["message"])
+        self.assertIn("nonexistent_pkg_xyz", res["message"])
 
     def test_full_browser_multi_tab_keyboard_hover_tables_and_local_storage(self):
         bridge = _MockBridge()
@@ -183,6 +245,87 @@ class AutoBrowserPythonTests(unittest.TestCase):
             ],
         )
         self.assertIn(("OUTPUT", "https://example.com/dashboard 1 dark"), bridge.logs)
+
+    def test_playwright_sync_api_frames_chains_context_pages_url_and_writable_workspace(self):
+        bridge = _MockBridge()
+        code = (
+            'import logging\n'
+            'import re\n'
+            'import signal\n'
+            'import sys\n'
+            'from pathlib import Path\n'
+            'from playwright.sync_api import (\n'
+            '    BrowserContext,\n'
+            '    FrameLocator,\n'
+            '    Page,\n'
+            '    TimeoutError as PlaywrightTimeoutError,\n'
+            '    sync_playwright,\n'
+            ')\n'
+            '\n'
+            'base = Path(__file__).resolve().parent\n'
+            'logs_dir = base / "logs"\n'
+            'logs_dir.mkdir(parents=True, exist_ok=True)\n'
+            'log_file = logs_dir / "run.log"\n'
+            'handler = logging.StreamHandler(sys.stdout)\n'
+            'signal.signal(signal.SIGINT, lambda *_: None)\n'
+            '\n'
+            'with sync_playwright() as p:\n'
+            '    ctx: BrowserContext = p.chromium.launch_persistent_context(user_data_dir=str(base / "profile"))\n'
+            '    p1: Page = ctx.pages[0]\n'
+            '    seen: set[Page] = {p1}\n'
+            '    assert Page(p1._client, p1.tab_id) in seen\n'
+            '    p1.goto("https://aistudio.google.com/apps/abc123", wait_until="domcontentloaded", timeout=10000)\n'
+            '    assert "accounts.google.com" not in p1.url\n'
+            '    assert p1.url() == "https://aistudio.google.com/apps/abc123"\n'
+            '    assert not p1.is_closed()\n'
+            '    p1.wait_for_url(re.compile(r".*/apps/[a-zA-Z0-9_-]+"), timeout=5000)\n'
+            '    frame: FrameLocator = p1.frame_locator(\'iframe[title="Preview"]\').first\n'
+            '    btn = frame.get_by_role("group", name="Performance Profile").get_by_role("button", name="Ultra", exact=True)\n'
+            '    btn.wait_for(state="visible", timeout=5000)\n'
+            '    btn.evaluate("el => el.scrollIntoView()")\n'
+            '    btn.click()\n'
+            '    inp = frame.locator("#target-address-input")\n'
+            '    inp.fill("1PWo3")\n'
+            '    assert inp.input_value() == "1PWo3"\n'
+            '    chk = frame.locator("#authorization-checkbox")\n'
+            '    if not chk.is_checked():\n'
+            '        chk.check()\n'
+            '    box = btn.bounding_box()\n'
+            '    assert box["width"] == 120.0\n'
+            '    btn.scroll_into_view_if_needed()\n'
+            '    p1.mouse.move(box["x"], box["y"])\n'
+            '    p2 = ctx.new_page()\n'
+            '    assert p2 not in seen\n'
+            '    log_file.write_text("ok", encoding="utf-8")\n'
+            '    print("PLAYWRIGHT_OK", len(ctx.pages))\n'
+        )
+
+        result_holder = {}
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            def _worker():
+                result_holder["res"] = json.loads(
+                    run_user_script("t6", "btc_test.py", code, bridge, "tab_1", 0, tmp_dir)
+                )
+
+            t = threading.Thread(target=_worker)
+            t.start()
+            t.join()
+
+            res = result_holder["res"]
+            self.assertEqual(res["status"], "COMPLETED", msg=res)
+            self.assertTrue(os.path.exists(os.path.join(tmp_dir, "logs", "run.log")))
+            self.assertIn(("OUTPUT", "PLAYWRIGHT_OK 2"), bridge.logs)
+
+            frame_clicks = [c for c in bridge.calls if c[0] == "click"]
+            self.assertEqual(len(frame_clicks), 1)
+            encoded_sel = frame_clicks[0][2]
+            self.assertTrue(encoded_sel.startswith("__ab_frame__:"))
+            frame_payload = json.loads(encoded_sel[13:])
+            self.assertEqual(frame_payload["frames"], ['iframe[title="Preview"]'])
+            self.assertTrue(frame_payload["target"].startswith("__ab_chain__:"))
+            chain_steps = json.loads(frame_payload["target"][13:])
+            self.assertEqual(len(chain_steps), 2)
+            self.assertIn('"exact": true', chain_steps[1])
 
 
 if __name__ == "__main__":

@@ -1,13 +1,22 @@
-"""Thread-safe Chaquopy script runner with cooperative sleep, output caps, ABI diagnostics, and tracebacks."""
+"""Thread-safe Chaquopy script runner with cooperative sleep, output caps, writable workspace, and tracebacks."""
 
+import builtins
 import json
+import os
 import re
+import signal
 import sys
 import threading
 import time as _stdlib_time
 import traceback as tb_module
 
-from autobrowser.api.browser import Browser, SecretsAccessor, set_current_browser, sync_playwright
+from autobrowser.api.browser import (
+    Browser,
+    BrowserContext,
+    SecretsAccessor,
+    set_current_browser,
+    sync_playwright,
+)
 from autobrowser.api.errors import (
     AutomationError,
     ElementNotFoundError,
@@ -16,12 +25,12 @@ from autobrowser.api.errors import (
     TaskCancelledError,
     TimeoutError,
 )
-from autobrowser.api.locator import Locator
+from autobrowser.api.locator import FrameLocator, Locator
 from autobrowser.api.page import Page
 from autobrowser.browser.bridge_client import BridgeClient
 
-MAX_OUTPUT_LINES = 800
-MAX_OUTPUT_BYTES = 128_000
+MAX_OUTPUT_LINES = 2500
+MAX_OUTPUT_BYTES = 512_000
 
 
 class _SafeTimeProxy:
@@ -52,6 +61,8 @@ class _SafeTimeProxy:
 
 
 class _ThreadRoutedStream:
+    encoding = "utf-8"
+
     def __init__(self, original_stream, level: str):
         self._original = original_stream
         self._level = level
@@ -61,6 +72,12 @@ class _ThreadRoutedStream:
         self._byte_counts: dict[int, int] = {}
         self._truncated: set[int] = set()
         self._lock = threading.Lock()
+
+    def isatty(self) -> bool:
+        return False
+
+    def writable(self) -> bool:
+        return True
 
     def register(self, thread_id: int, bridge) -> None:
         with self._lock:
@@ -125,10 +142,14 @@ class _ThreadRoutedStream:
                 self._original.flush()
 
 
-_stdout_router = _ThreadRoutedStream(_stdlib_time and sys.stdout, "OUTPUT")
+_stdout_router = _ThreadRoutedStream(sys.stdout, "OUTPUT")
 _stderr_router = _ThreadRoutedStream(sys.stderr, "ERROR")
 _streams_installed = False
 _streams_lock = threading.Lock()
+
+_orig_signal_fn = signal.signal
+_signal_patch_lock = threading.Lock()
+_signal_patched = False
 
 
 def _ensure_streams_installed():
@@ -138,6 +159,26 @@ def _ensure_streams_installed():
             sys.stdout = _stdout_router
             sys.stderr = _stderr_router
             _streams_installed = True
+
+
+def _ensure_safe_signal():
+    global _signal_patched
+    with _signal_patch_lock:
+        if not _signal_patched:
+            def _safe_signal(sig, handler):
+                if threading.current_thread() is not threading.main_thread():
+                    return signal.SIG_DFL
+                return _orig_signal_fn(sig, handler)
+
+            signal.signal = _safe_signal
+            _signal_patched = True
+
+
+def _non_interactive_input(prompt: str = "") -> str:
+    if prompt:
+        sys.stdout.write(str(prompt))
+        sys.stdout.flush()
+    raise EOFError("Interactive terminal stdin is unavailable in AutoBrowser Pro.")
 
 
 def _extract_user_line(exc_tb, script_name: str) -> int | None:
@@ -154,7 +195,8 @@ def run_user_script(
     code: str,
     kotlin_bridge,
     default_tab_id: str,
-    script_timeout_ms: int = 300_000,
+    script_timeout_ms: int = 0,
+    workspace_dir: str | None = None,
 ) -> str:
     """Executes user Python code on a background thread and returns JSON status.
 
@@ -163,6 +205,7 @@ def run_user_script(
     preempted mid-syscall on CPython.
     """
     _ensure_streams_installed()
+    _ensure_safe_signal()
     tid = threading.get_ident()
     _stdout_router.register(tid, kotlin_bridge)
     _stderr_router.register(tid, kotlin_bridge)
@@ -172,6 +215,23 @@ def run_user_script(
     page = browser.default_page()
     secrets = SecretsAccessor(client)
     set_current_browser(browser)
+
+    prev_cwd: str | None = None
+    script_file_path = script_name
+    if workspace_dir:
+        os.makedirs(workspace_dir, exist_ok=True)
+        safe_base = os.path.basename(script_name) or "script.py"
+        if not safe_base.endswith(".py"):
+            safe_base += ".py"
+        script_file_path = os.path.join(workspace_dir, safe_base)
+        try:
+            prev_cwd = os.getcwd()
+            os.chdir(workspace_dir)
+        except Exception:
+            prev_cwd = None
+
+    prev_argv = list(sys.argv)
+    sys.argv = [script_file_path]
 
     start_mono = _stdlib_time.monotonic()
     safe_time = _SafeTimeProxy(kotlin_bridge, start_mono, script_timeout_ms)
@@ -190,13 +250,15 @@ def run_user_script(
 
     namespace = {
         "__name__": "__main__",
-        "__file__": script_name,
+        "__file__": script_file_path,
         "browser": browser,
         "page": page,
         "secrets": secrets,
         "Browser": Browser,
+        "BrowserContext": BrowserContext,
         "Page": Page,
         "Locator": Locator,
+        "FrameLocator": FrameLocator,
         "sync_playwright": sync_playwright,
         "AutomationError": AutomationError,
         "ElementNotFoundError": ElementNotFoundError,
@@ -206,6 +268,7 @@ def run_user_script(
         "time": safe_time,
         "json": json,
         "re": re,
+        "input": _non_interactive_input,
     }
 
     previous_trace = sys.gettrace()
@@ -224,12 +287,7 @@ def run_user_script(
         tb_str = tb_module.format_exc()
         line_no = _extract_user_line(imp_err.__traceback__, script_name)
         mod_name = getattr(imp_err, "name", None) or str(imp_err)
-        hint = (
-            "If you imported 'playwright', note that official Playwright requires desktop Node.js/Chromium binaries not bundled on Android. "
-            "Use AutoBrowser's built-in 'page', 'browser', or 'from autobrowser import sync_playwright'."
-            if "playwright" in str(mod_name).lower()
-            else f"Package '{mod_name}' is not installed or lacks a compatible Android ABI build in Chaquopy."
-        )
+        hint = f"Package '{mod_name}' is not installed or lacks a compatible Android ABI build in Chaquopy."
         msg = f"ImportError: {imp_err}. {hint}"
         kotlin_bridge.onPythonError(line_no or -1, msg, tb_str)
         return json.dumps(
@@ -255,6 +313,12 @@ def run_user_script(
         )
     finally:
         sys.settrace(previous_trace)
+        sys.argv = prev_argv
+        if prev_cwd is not None:
+            try:
+                os.chdir(prev_cwd)
+            except Exception:
+                pass
         set_current_browser(None)
         _stdout_router.unregister(tid)
         _stderr_router.unregister(tid)

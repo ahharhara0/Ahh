@@ -44,7 +44,8 @@ data class AppStrings(
     val batchDemo20: String,
     val engineReport: String,
     val findInPage: String,
-    val inspectPageToPython: String
+    val inspectPageToPython: String,
+    val importScript: String
 )
 
 val EnglishStrings = AppStrings(
@@ -89,7 +90,8 @@ val EnglishStrings = AppStrings(
     batchDemo20 = "Queue Batch (20)",
     engineReport = "Playwright Report",
     findInPage = "Find in Page",
-    inspectPageToPython = "Inspect Page -> Python"
+    inspectPageToPython = "Inspect Page -> Python",
+    importScript = "Import .py"
 )
 
 val ArabicStrings = AppStrings(
@@ -134,7 +136,8 @@ val ArabicStrings = AppStrings(
     batchDemo20 = "اختبار 20 مهمة",
     engineReport = "تقرير Playwright",
     findInPage = "بحث في الصفحة",
-    inspectPageToPython = "فحص الصفحة ← بايثون"
+    inspectPageToPython = "فحص الصفحة ← بايثون",
+    importScript = "استيراد .py"
 )
 
 val LocalAppStrings = staticCompositionLocalOf { EnglishStrings }

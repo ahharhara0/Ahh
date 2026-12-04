@@ -43,6 +43,7 @@ import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Splitscreen
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
@@ -216,7 +217,8 @@ fun PythonEditorPane(
     onOpenDocs: () -> Unit,
     onOpenExamples: () -> Unit,
     onScheduleRun: () -> Unit,
-    onInspectPage: () -> Unit = {}
+    onInspectPage: () -> Unit = {},
+    onImportPy: () -> Unit = {}
 ) {
     val strings = LocalAppStrings.current
     val isDark = LocalIsDarkTheme.current
@@ -279,6 +281,15 @@ fun PythonEditorPane(
 
             ToolbarIcon(Icons.Filled.Add, strings.newScript, "editor_new_button", onNew)
             ToolbarIcon(Icons.Filled.FolderOpen, strings.openScript, "editor_open_button", onOpenScripts)
+            OutlinedButton(
+                onClick = onImportPy,
+                modifier = Modifier.testTag("editor_import_py_button").height(32.dp),
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+            ) {
+                Icon(Icons.Filled.UploadFile, contentDescription = null, modifier = Modifier.size(14.dp))
+                Spacer(Modifier.width(4.dp))
+                Text(strings.importScript, style = MaterialTheme.typography.labelSmall)
+            }
             ToolbarIcon(Icons.Filled.Save, strings.save, "editor_save_button", onSave)
             ToolbarIcon(Icons.Filled.SaveAs, strings.saveAs, "editor_save_as_button", onOpenSaveAs)
             ToolbarIcon(Icons.AutoMirrored.Filled.Undo, strings.undo, "editor_undo_button", onUndo, enabled = editorState.undoStack.isNotEmpty())

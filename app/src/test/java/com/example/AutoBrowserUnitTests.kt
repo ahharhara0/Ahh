@@ -269,4 +269,32 @@ class AutoBrowserUnitTests {
         assertTrue(generated.contains("#login_btn"))
         assertTrue(generated.contains("https://shop.example.com/login"))
     }
+
+    @Test
+    fun `js dom scripts support has-text, visible, frame_locator, chained locators, inputValue, boundingBox, and arrow evalUserScript`() {
+        val hasTextFill = JsDomScripts.click("button:has-text(\"Configure\"):visible", 0)
+        assertTrue(hasTextFill.contains("__abStripPseudo"))
+        assertTrue(hasTextFill.contains("__abIsElVisible"))
+
+        val frameSelector = "__ab_frame__:{\"frames\":[\"iframe[title=\\\"Preview\\\"]\"],\"target\":\"__ab_chain__:[\\\"__ab_role__:{\\\\\"role\\\\\":\\\\\"group\\\\\",\\\\\"name\\\\\":\\\\\"Performance Profile\\\\\",\\\\\"exact\\\\\":false}\\\",\\\"__ab_role__:{\\\\\"role\\\\\":\\\\\"button\\\\\",\\\\\"name\\\\\":\\\\\"Ultra\\\\\",\\\\\"exact\\\\\":true}\\\"]\"}"
+        val frameClick = JsDomScripts.click(frameSelector, 0)
+        assertTrue(frameClick.contains("__ab_frame__:"))
+        assertTrue(frameClick.contains("contentDocument"))
+        assertTrue(frameClick.contains("__ab_chain__:"))
+
+        val inputValJs = JsDomScripts.inputValue("#target-address-input", 0)
+        assertTrue(inputValJs.contains("el.value"))
+
+        val boxJs = JsDomScripts.boundingBox("button.launch-button", 0)
+        assertTrue(boxJs.contains("getBoundingClientRect"))
+
+        val scrollJs = JsDomScripts.scrollIntoView("button.launch-button", 0)
+        assertTrue(scrollJs.contains("scrollIntoView"))
+
+        val evalArrowJs = JsDomScripts.evalUserScript("() => window.location.href")
+        assertTrue(evalArrowJs.contains("typeof __res === 'function'"))
+
+        val evalOnElJs = JsDomScripts.evalOnElement("#submit", 0, "el => el.scrollIntoView()", "null")
+        assertTrue(evalOnElJs.contains("__fn(el, null)"))
+    }
 }

@@ -28,7 +28,7 @@ class PythonSyntaxVisualTransformation(
     private val numberColor = if (isDark) Color(0xFFD2A8FF) else Color(0xFF8250DF)
 
     private val tokenRegex = Regex(
-        pattern = "(#[^\\n]*)|(\"\"\"[\\s\\S]*?\"\"\"|'''[\\s\\S]*?'''|\"(?:\\\\.|[^\"\\\\\\n])*\"|'(?:\\\\.|[^'\\\\\\n])*')|\\b(def|class|return|if|elif|else|for|while|break|continue|pass|import|from|as|with|try|except|finally|raise|in|is|not|and|or|True|False|None|lambda|yield|async|await)\\b|\\b(page|browser|locator|sync_playwright|secrets|chromium|webview|AutomationError|ElementNotFoundError|TimeoutError)\\b|\\b(print|len|range|enumerate|str|int|float|list|dict|set|bool|open|type|isinstance)\\b|\\b(\\d+(?:\\.\\d+)?)\\b"
+        pattern = "(#[^\\n]*)|(\"\"\"[\\s\\S]*?\"\"\"|'''[\\s\\S]*?'''|\"(?:\\\\.|[^\"\\\\\\n])*\"|'(?:\\\\.|[^'\\\\\\n])*')|\\b(def|class|return|if|elif|else|for|while|break|continue|pass|import|from|as|with|try|except|finally|raise|in|is|not|and|or|True|False|None|lambda|yield|async|await)\\b|\\b(page|browser|context|frame|locator|sync_playwright|secrets|chromium|webview|BrowserContext|FrameLocator|Page|Locator|AutomationError|ElementNotFoundError|TimeoutError|PlaywrightTimeoutError)\\b|\\b(print|len|range|enumerate|str|int|float|list|dict|set|bool|open|type|isinstance)\\b|\\b(\\d+(?:\\.\\d+)?)\\b"
     )
 
     override fun filter(text: AnnotatedString): TransformedText {
@@ -60,28 +60,35 @@ object PythonEditorTools {
     )
 
     val completions: List<CompletionSnippet> = listOf(
+        CompletionSnippet("playwright.sync_api", "from playwright.sync_api import sync_playwright, BrowserContext, FrameLocator, Page, TimeoutError as PlaywrightTimeoutError", "Import standard Playwright sync API"),
+        CompletionSnippet("launch_persistent_context", "context = p.chromium.launch_persistent_context(user_data_dir=\"profile\")", "Reuse in-app persistent browser session"),
+        CompletionSnippet("frame_locator", "frame = page.frame_locator(\"iframe\").first", "Target DOM inside same-origin iframe"),
         CompletionSnippet("browser.new_page", "tab2 = browser.new_page(\"https://\", active=True)", "Open and switch to a new automated tab"),
         CompletionSnippet("browser.active_page", "active = browser.active_page()", "Control the currently visible browser tab"),
         CompletionSnippet("bring_to_front", "page.bring_to_front()", "Focus this tab inside the app browser"),
-        CompletionSnippet("page.goto", "page.goto(\"https://\")", "Navigate to URL and wait for load"),
+        CompletionSnippet("page.goto", "page.goto(\"https://\", wait_until=\"domcontentloaded\")", "Navigate to URL and wait for load"),
         CompletionSnippet("page.title", "page.title()", "Return current page title"),
-        CompletionSnippet("page.url", "page.url()", "Return current page URL"),
-        CompletionSnippet("page.locator", "page.locator(\"selector\")", "Create CSS element locator"),
+        CompletionSnippet("page.url", "page.url", "Current page URL string (also callable)"),
+        CompletionSnippet("page.locator", "page.locator(\"button:has-text(\\\"OK\\\"):visible\").first", "CSS/Playwright selector locator"),
         CompletionSnippet("get_by_text", "page.get_by_text(\"text\")", "Find element by visible text"),
-        CompletionSnippet("get_by_role", "page.get_by_role(\"button\", name=\"Submit\")", "Find element by ARIA/HTML role"),
+        CompletionSnippet("get_by_role", "page.get_by_role(\"button\", name=\"Submit\", exact=True)", "Find element by ARIA/HTML role"),
         CompletionSnippet("get_by_label", "page.get_by_label(\"Email\")", "Find input by associated label"),
         CompletionSnippet(".click()", ".click()", "DOM click on matched element"),
         CompletionSnippet(".tap()", ".tap()", "Real Android MotionEvent touch (isTrusted=true)"),
         CompletionSnippet(".fill()", ".fill(\"text\")", "Fill input value and trigger events"),
+        CompletionSnippet(".input_value()", ".input_value()", "Read current value of input/textarea"),
+        CompletionSnippet(".is_checked()", ".is_checked()", "Check whether checkbox/radio is checked"),
         CompletionSnippet(".clear()", ".clear()", "Clear input field value"),
         CompletionSnippet(".press()", ".press(\"Enter\")", "Dispatch keyboard key (Enter, Tab, Escape)"),
         CompletionSnippet(".hover()", ".hover()", "Trigger pointer/mouse hover on element"),
         CompletionSnippet(".select_option()", ".select_option(\"value\")", "Select <select> dropdown option"),
         CompletionSnippet(".check()", ".check()", "Check checkbox or radio button"),
+        CompletionSnippet(".wait_for()", ".wait_for(state=\"visible\", timeout=10000)", "Wait for this locator to be visible/attached/hidden"),
+        CompletionSnippet(".scroll_into_view", ".scroll_into_view_if_needed()", "Scroll element into viewport center"),
         CompletionSnippet(".text_content()", ".text_content()", "Extract raw textContent"),
         CompletionSnippet(".all_text_contents()", ".all_text_contents()", "List textContent of all matches"),
         CompletionSnippet("wait_for_selector", "page.wait_for_selector(\"selector\")", "Wait until selector becomes visible"),
-        CompletionSnippet("wait_for_url", "page.wait_for_url(\"pattern\")", "Wait until URL matches text or regex"),
+        CompletionSnippet("wait_for_url", "page.wait_for_url(re.compile(r\".*/apps/.*\"))", "Wait until URL matches text or regex"),
         CompletionSnippet("wait_for_timeout", "page.wait_for_timeout(1000)", "Sleep safely with cancellation support"),
         CompletionSnippet("extract_links", "page.extract_links()", "Extract page hyperlinks"),
         CompletionSnippet("extract_tables", "page.extract_tables()", "Extract HTML <table> rows & cells"),
@@ -233,23 +240,18 @@ data class ExampleScriptEntry(
 
 object ApiDocumentationCatalog {
     val apiDocs = listOf(
-        ApiDocEntry("Browser", "browser.active_page() / browser.new_page(url=None, active=False) / browser.switch_to(tab_id)", "Controls the active visible tab, opens new tabs, or switches tabs inside the app.", "active = browser.active_page()\ntab2 = browser.new_page(\"https://example.com\", active=True)"),
-        ApiDocEntry("Page", "page.goto(url, timeout=None)", "Opens HTTPS URL in target WebView tab and waits for page load.", "page.goto(\"https://example.com\")"),
-        ApiDocEntry("Page", "page.bring_to_front() / page.wait_for_url(pattern) / page.wait_for_load_state()", "Focuses tab or waits for URL pattern / DOM readyState=complete.", "page.wait_for_url(\"dashboard\")"),
-        ApiDocEntry("Page", "page.title() / page.url() / page.content()", "Returns current page title, URL, or full outerHTML.", "print(page.title(), page.url())"),
+        ApiDocEntry("Playwright", "from playwright.sync_api import sync_playwright, BrowserContext, FrameLocator, Page", "Drop-in Playwright sync API backed by AutoBrowser WebView (no PC or ADB required).", "with sync_playwright() as p:\n    ctx = p.chromium.launch_persistent_context()\n    page = ctx.pages[0]"),
+        ApiDocEntry("Browser", "browser.active_page() / browser.new_page(url=None, active=False) / context.pages", "Controls active tab, opens new logged-in tabs, or switches tabs inside the app.", "active = browser.active_page()\ntab2 = browser.new_page(\"https://example.com\", active=True)"),
+        ApiDocEntry("Page", "page.goto(url, wait_until=None, timeout=None)", "Opens HTTPS URL in target WebView tab and waits for page load.", "page.goto(\"https://example.com\", wait_until=\"domcontentloaded\")"),
+        ApiDocEntry("Page", "page.bring_to_front() / page.wait_for_url(regex_or_str) / page.is_closed()", "Focuses tab, waits for URL regex/substring, or checks if tab closed.", "page.wait_for_url(re.compile(r\".*/apps/.*\"))"),
+        ApiDocEntry("Page", "page.frame_locator(selector) / page.title() / page.url / page.mouse", "Targets same-origin iframes, reads url as property or method, and dispatches mouse events.", "frame = page.frame_locator(\"iframe\").first"),
         ApiDocEntry("Page", "page.extract_tables() / page.extract_forms() / page.local_storage()", "Extracts HTML tables, form fields, or localStorage key/value pairs.", "tables = page.extract_tables()"),
-        ApiDocEntry("Page", "page.get_by_text(text, exact=False)", "Semantic text locator returning a standard Locator.", "page.get_by_text(\"More information\").click()"),
-        ApiDocEntry("Page", "page.get_by_role(role, name=None)", "Finds controls by HTML/ARIA role (button, link, textbox, checkbox).", "page.get_by_role(\"button\", name=\"Search\").click()"),
-        ApiDocEntry("Page", "page.get_by_label(text, exact=False)", "Finds form inputs via <label>, aria-label, or placeholder.", "page.get_by_label(\"Email\").fill(\"user@example.com\")"),
-        ApiDocEntry("Page", "page.wait_for_selector(selector, state='visible', timeout=None)", "Polls DOM until element appears or hides.", "page.wait_for_selector(\".result\")"),
-        ApiDocEntry("Page", "page.evaluate(js_expr)", "Evaluates capability-approved JavaScript inside the page.", "h = page.evaluate(\"document.body.scrollHeight\")"),
-        ApiDocEntry("Page", "page.screenshot(path=None)", "Saves a PNG snapshot to private app storage and returns path.", "path = page.screenshot()"),
-        ApiDocEntry("Locator", "locator.click() vs locator.tap()", "click() triggers DOM click; tap() dispatches real Android MotionEvent touch (isTrusted=true).", "page.locator(\"button\").tap()"),
-        ApiDocEntry("Locator", "locator.fill(value) / clear() / press(key) / hover()", "Controls text fields, dispatches Enter/Tab/Escape keyboard events, and triggers hover.", "page.locator(\"input[name='q']\").press(\"Enter\")"),
-        ApiDocEntry("Locator", "locator.select_option(value) / check() / uncheck()", "Controls dropdowns, checkboxes, and radio inputs.", "page.locator(\"select#country\").select_option(\"SA\")"),
-        ApiDocEntry("Locator", "locator.text_content() / all_text_contents()", "Reads single or list text values from matched elements.", "items = page.locator(\".item\").all_text_contents()"),
+        ApiDocEntry("Locator", "locator.locator(...) / get_by_role(role, name=None, exact=False) / :has-text() / :visible", "Supports chained locators, exact role matching, :has-text(\"...\"), and :visible filters.", "page.get_by_role(\"group\", name=\"Profile\").get_by_role(\"button\", name=\"Ultra\", exact=True).click()"),
+        ApiDocEntry("Locator", "locator.input_value() / is_checked() / bounding_box() / scroll_into_view_if_needed()", "Reads form values, checkbox states, element bounds, and scrolls into view.", "val = page.locator(\"#target\").input_value()"),
+        ApiDocEntry("Locator", "locator.click() vs locator.tap() / evaluate(js_fn, arg=None)", "click() triggers DOM click; tap() dispatches Android MotionEvent (isTrusted=true).", "page.locator(\"button\").evaluate(\"el => el.scrollIntoView()\")"),
+        ApiDocEntry("Locator", "locator.fill(value) / clear() / press(key) / hover() / wait_for(state, timeout)", "Controls text fields, dispatches Enter/Tab/Escape keyboard events, and waits on locators.", "page.locator(\"input[name='q']\").fill(\"test\")"),
         ApiDocEntry("Security", "secrets.get(alias)", "Prompts/checks capability permission and reads hardware-encrypted secret.", "pwd = secrets.get(\"MY_PASSWORD\")"),
-        ApiDocEntry("Limitations", "WebView DOM Constraints", "Cross-origin iframes and closed Shadow DOM block JS inspection; native file upload dialogs and OS alerts are bridged cleanly in-app; DOM click() produces isTrusted=false (use tap() for visible MotionEvent input).", "# Use locator.tap() when isTrusted=true is required")
+        ApiDocEntry("Limitations", "WebView Platform Limits", "Same-Origin Policy blocks JS traversal inside cross-origin <iframe> domains; Windows-only ctypes.windll OS mouse skips safely on Android; Path(__file__).parent maps to writable app workspace.", "# Cross-origin iframes cannot be inspected by Android WebView JS")
     )
 
     val examples = listOf(
@@ -294,15 +296,20 @@ object ApiDocumentationCatalog {
             """.trimIndent()
         ),
         ExampleScriptEntry(
-            title = "4. Multi-Tab Full Browser Automation",
-            description = "Inspects active tab, opens a second tab inside the same persistent session, extracts tables/forms, and switches back.",
+            title = "4. Playwright sync_api Multi-Tab & Persistent Context",
+            description = "Runs standard Playwright sync_api code across persistent in-app tabs with :has-text() and :visible filters.",
             code = """
-                main_tab = browser.active_page()
-                print("Active tab URL:", main_tab.url())
-                second = browser.new_page("https://example.com", active=True)
-                print("Second tab title:", second.title())
-                print("Forms:", len(second.extract_forms()), "Tables:", len(second.extract_tables()))
-                main_tab.bring_to_front()
+                from playwright.sync_api import sync_playwright
+
+                with sync_playwright() as p:
+                    context = p.chromium.launch_persistent_context(user_data_dir="profile")
+                    tab1 = context.pages[0] if context.pages else context.new_page()
+                    tab1.goto("https://example.com", wait_until="domcontentloaded")
+                    print("Tab 1 URL:", tab1.url, "| Title:", tab1.title())
+                    tab2 = context.new_page()
+                    tab2.goto("https://iana.org")
+                    print("Open tabs:", len(context.pages))
+                    tab1.bring_to_front()
             """.trimIndent()
         )
     )

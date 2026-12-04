@@ -1,9 +1,25 @@
-"""Playwright-compatible Browser and sync_playwright compatibility entrypoint."""
+"""Playwright-compatible Browser, BrowserContext, and sync_playwright compatibility entrypoint."""
 
 import threading
+from autobrowser.api.errors import AutomationError
 from autobrowser.api.page import Page
 
 _active_context = threading.local()
+
+
+class BrowserContext:
+    def __init__(self, browser: "Browser"):
+        self._browser = browser
+
+    @property
+    def pages(self) -> list[Page]:
+        return self._browser.pages()
+
+    def new_page(self, url: str | None = None, active: bool = False) -> Page:
+        return self._browser.new_page(url=url, active=active)
+
+    def close(self) -> None:
+        self._browser.close()
 
 
 class Browser:
@@ -33,6 +49,13 @@ class Browser:
         tab_ids = self._client.list_pages()
         return [Page(self._client, tid) for tid in tab_ids]
 
+    @property
+    def contexts(self) -> list[BrowserContext]:
+        return [BrowserContext(self)]
+
+    def new_context(self, **kwargs) -> BrowserContext:
+        return BrowserContext(self)
+
     def close(self) -> None:
         for p in list(self._created_pages):
             try:
@@ -48,6 +71,15 @@ class _BrowserTypeLauncher:
 
     def launch(self, **kwargs) -> Browser:
         return self._browser_provider()
+
+    def launch_persistent_context(self, user_data_dir=None, **kwargs) -> BrowserContext:
+        return BrowserContext(self._browser_provider())
+
+    def connect_over_cdp(self, endpoint_url: str, **kwargs) -> Browser:
+        raise AutomationError(
+            "Desktop CDP attachment is unavailable on standalone Android. "
+            "Run without --cdp to automate AutoBrowser's persistent WebView session directly."
+        )
 
 
 class _PlaywrightSession:

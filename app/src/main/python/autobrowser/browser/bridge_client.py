@@ -100,10 +100,31 @@ class BridgeClient:
         self.check_control()
         return self._unwrap(self._bridge.evaluate(tab_id, script))
 
+    def evaluate_on_element(self, tab_id: str, selector: str, index: int, script: str, arg=None):
+        self.check_control()
+        if hasattr(self._bridge, "evaluateOnElement"):
+            return self._unwrap(
+                self._bridge.evaluateOnElement(tab_id, selector, int(index), script, json.dumps(arg))
+            )
+        return self._unwrap(self._bridge.evaluate(tab_id, script))
+
     def wait_for_selector(
-        self, tab_id: str, selector: str, state: str = "visible", timeout_ms: int | None = None
+        self,
+        tab_id: str,
+        selector: str,
+        state: str = "visible",
+        timeout_ms: int | None = None,
+        index: int = 0,
     ) -> bool:
         self.check_control()
+        if hasattr(self._bridge, "waitForSelectorIndex"):
+            return bool(
+                self._unwrap(
+                    self._bridge.waitForSelectorIndex(
+                        tab_id, selector, int(index), state, int(timeout_ms or -1)
+                    )
+                )
+            )
         return bool(
             self._unwrap(
                 self._bridge.waitForSelector(tab_id, selector, state, int(timeout_ms or -1))
@@ -114,9 +135,10 @@ class BridgeClient:
         self.check_control()
         return self._unwrap(self._bridge.waitForNavigation(tab_id, int(timeout_ms or -1)))
 
-    def wait_for_url(self, tab_id: str, pattern: str, timeout_ms: int | None = None) -> str:
+    def wait_for_url(self, tab_id: str, pattern, timeout_ms: int | None = None) -> str:
         self.check_control()
-        return self._unwrap(self._bridge.waitForUrl(tab_id, pattern, int(timeout_ms or -1)))
+        pat_str = pattern.pattern if hasattr(pattern, "pattern") else str(pattern)
+        return self._unwrap(self._bridge.waitForUrl(tab_id, pat_str, int(timeout_ms or -1)))
 
     def wait_for_load_state(self, tab_id: str, timeout_ms: int | None = None) -> str:
         self.check_control()
@@ -202,6 +224,26 @@ class BridgeClient:
             )
         )
 
+    def is_checked(self, tab_id: str, selector: str, index: int = 0) -> bool:
+        self.check_control()
+        return bool(self._unwrap(self._bridge.isChecked(tab_id, selector, int(index))))
+
+    def input_value(self, tab_id: str, selector: str, index: int = 0, timeout_ms: int | None = None) -> str:
+        self.check_control()
+        val = self._unwrap(self._bridge.inputValue(tab_id, selector, int(index), int(timeout_ms or -1)))
+        return "" if val is None else str(val)
+
+    def bounding_box(self, tab_id: str, selector: str, index: int = 0) -> dict | None:
+        self.check_control()
+        val = self._unwrap(self._bridge.boundingBox(tab_id, selector, int(index)))
+        return dict(val) if isinstance(val, dict) else val
+
+    def scroll_into_view(
+        self, tab_id: str, selector: str, index: int = 0, timeout_ms: int | None = None
+    ) -> None:
+        self.check_control()
+        self._unwrap(self._bridge.scrollIntoView(tab_id, selector, int(index), int(timeout_ms or -1)))
+
     def text_content(self, tab_id: str, selector: str, index: int = 0, timeout_ms: int | None = None):
         self.check_control()
         return self._unwrap(
@@ -269,6 +311,14 @@ class BridgeClient:
     def scroll_by(self, tab_id: str, x: int = 0, y: int = 500) -> None:
         self.check_control()
         self._unwrap(self._bridge.scrollBy(tab_id, int(x), int(y)))
+
+    def mouse_move(self, tab_id: str, x: float, y: float) -> None:
+        self.check_control()
+        self._unwrap(self._bridge.mouseMove(tab_id, float(x), float(y)))
+
+    def mouse_click(self, tab_id: str, x: float, y: float) -> None:
+        self.check_control()
+        self._unwrap(self._bridge.mouseClick(tab_id, float(x), float(y)))
 
     def get_secret(self, alias: str) -> str | None:
         self.check_control()

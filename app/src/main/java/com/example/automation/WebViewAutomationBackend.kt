@@ -157,9 +157,10 @@ class WebViewAutomationBackend(
 
                 return runBlocking {
                     runCatching {
+                        val isIsolatedSession = sessionId.startsWith("iso_")
                         val tab = tabManager.createTab(
                             initialUrl = "about:blank",
-                            isPrivate = sessionId != "default",
+                            isPrivate = isIsolatedSession,
                             sessionId = sessionId,
                             isTaskOwned = true,
                             switchToTab = active
@@ -277,12 +278,35 @@ class WebViewAutomationBackend(
                 }
             }
 
-            override fun waitForSelector(tabId: String, selector: String, state: String, timeoutMs: Long): String {
+            override fun evaluateOnElement(tabId: String, selector: String, index: Int, script: String, argJson: String): String {
+                if (!currentPermissions.allowEvaluateJs) {
+                    val approved = onRequestCapabilityFn(
+                        ScriptCapability.EVALUATE_JS,
+                        "Script '$scriptName' requests permission to execute custom JavaScript via locator.evaluate()."
+                    )
+                    if (!approved) {
+                        return errJson("Security", "User denied locator.evaluate() capability for '$scriptName'.")
+                    }
+                    currentPermissions = currentPermissions.copy(allowEvaluateJs = true)
+                }
+                val check = BridgeSecurityGuard.validateEvaluateScript(script, currentPermissions)
+                if (check.isFailure) {
+                    return errJson("Security", check.exceptionOrNull()?.message ?: "Script blocked")
+                }
+                return runTabCommand(tabId) { controller ->
+                    unwrapEvalResult(controller.evaluateJs(JsDomScripts.evalOnElement(selector, index, script, argJson)))
+                }
+            }
+
+            override fun waitForSelector(tabId: String, selector: String, state: String, timeoutMs: Long): String =
+                waitForSelectorIndex(tabId, selector, 0, state, timeoutMs)
+
+            override fun waitForSelectorIndex(tabId: String, selector: String, index: Int, state: String, timeoutMs: Long): String {
                 val resolvedTimeout = resolveTimeout(timeoutMs)
                 return runTabCommand(tabId) { controller ->
                     val requireHidden = state == "hidden" || state == "detached"
                     val requireVisible = state == "visible"
-                    waitForDomCondition(controller, selector, 0, requireVisible, requireHidden, resolvedTimeout)
+                    waitForDomCondition(controller, selector, index, requireVisible, requireHidden, resolvedTimeout)
                     okJson(true)
                 }
             }
@@ -436,6 +460,32 @@ class WebViewAutomationBackend(
                 }
             }
 
+            override fun isChecked(tabId: String, selector: String, index: Int): String = runTabCommand(tabId) { controller ->
+                val raw = unwrapEvalResult(controller.evaluateJs(JsDomScripts.queryState(selector, index)))
+                val checked = JSONObject(raw).optBoolean("checked", false)
+                okJson(checked)
+            }
+
+            override fun inputValue(tabId: String, selector: String, index: Int, timeoutMs: Long): String {
+                val resolvedTimeout = resolveTimeout(timeoutMs)
+                return runTabCommand(tabId) { controller ->
+                    waitForDomCondition(controller, selector, index, requireVisible = false, requireHidden = false, timeoutMs = resolvedTimeout)
+                    unwrapEvalResult(controller.evaluateJs(JsDomScripts.inputValue(selector, index)))
+                }
+            }
+
+            override fun boundingBox(tabId: String, selector: String, index: Int): String = runTabCommand(tabId) { controller ->
+                unwrapEvalResult(controller.evaluateJs(JsDomScripts.boundingBox(selector, index)))
+            }
+
+            override fun scrollIntoView(tabId: String, selector: String, index: Int, timeoutMs: Long): String {
+                val resolvedTimeout = resolveTimeout(timeoutMs)
+                return runTabCommand(tabId) { controller ->
+                    waitForDomCondition(controller, selector, index, requireVisible = false, requireHidden = false, timeoutMs = resolvedTimeout)
+                    unwrapEvalResult(controller.evaluateJs(JsDomScripts.scrollIntoView(selector, index)))
+                }
+            }
+
             override fun textContent(tabId: String, selector: String, index: Int, timeoutMs: Long): String {
                 val resolvedTimeout = resolveTimeout(timeoutMs)
                 return runTabCommand(tabId) { controller ->
@@ -512,6 +562,15 @@ class WebViewAutomationBackend(
 
             override fun scrollBy(tabId: String, x: Int, y: Int): String = runTabCommand(tabId) { controller ->
                 unwrapEvalResult(controller.evaluateJs(JsDomScripts.scrollBy(x, y)))
+            }
+
+            override fun mouseMove(tabId: String, x: Double, y: Double): String = runTabCommand(tabId) { controller ->
+                unwrapEvalResult(controller.evaluateJs(JsDomScripts.mouseMove(x, y)))
+            }
+
+            override fun mouseClick(tabId: String, x: Double, y: Double): String = runTabCommand(tabId) { controller ->
+                val tapped = controller.dispatchRealTouch(x.toFloat(), y.toFloat())
+                okJson(tapped)
             }
 
             override fun getSecret(alias: String): String {

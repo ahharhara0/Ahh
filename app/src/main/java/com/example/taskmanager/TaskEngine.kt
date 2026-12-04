@@ -576,7 +576,7 @@ class TaskExecutor(
                     code = task.scriptCode,
                     bridge = bridge,
                     defaultTabId = session.tabId,
-                    scriptTimeoutMs = 300_000L
+                    scriptTimeoutMs = 0L
                 )
 
                 val finalStatus = when {

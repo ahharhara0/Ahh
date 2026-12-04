@@ -30,21 +30,156 @@ object JsDomScripts {
     }
 
     private fun resolverHelper(): String = """
-        function __abResolveAll(sel) {
+        function __abCollectRoots(baseDoc) {
+          var roots = [baseDoc];
+          var idx = 0;
+          while (idx < roots.length && roots.length < 32) {
+            var r = roots[idx++];
+            try {
+              var all = r.querySelectorAll('*');
+              for (var i = 0; i < all.length; i++) {
+                if (all[i].shadowRoot && roots.indexOf(all[i].shadowRoot) === -1) {
+                  roots.push(all[i].shadowRoot);
+                }
+              }
+            } catch (ignored) {}
+          }
+          return roots;
+        }
+        function __abIsElVisible(el) {
+          if (!el) return false;
+          try {
+            var style = window.getComputedStyle(el);
+            var rect = el.getBoundingClientRect();
+            return style.display !== 'none' && style.visibility !== 'hidden' && parseFloat(style.opacity || '1') > 0 && (rect.width > 0 || rect.height > 0);
+          } catch (e) {
+            return false;
+          }
+        }
+        function __abSplitCommas(sel) {
+          var parts = [], buf = '', depth = 0, quote = '';
+          for (var i = 0; i < sel.length; i++) {
+            var ch = sel[i];
+            if (quote) {
+              buf += ch;
+              if (ch === quote && sel[i - 1] !== '\\') quote = '';
+            } else if (ch === '"' || ch === "'") {
+              quote = ch;
+              buf += ch;
+            } else if (ch === '(' || ch === '[') {
+              depth++;
+              buf += ch;
+            } else if (ch === ')' || ch === ']') {
+              if (depth > 0) depth--;
+              buf += ch;
+            } else if (ch === ',' && depth === 0) {
+              if (buf.trim()) parts.push(buf.trim());
+              buf = '';
+            } else {
+              buf += ch;
+            }
+          }
+          if (buf.trim()) parts.push(buf.trim());
+          return parts;
+        }
+        function __abStripPseudo(clause) {
+          var reqVis = false;
+          var textFilters = [];
+          var out = clause;
+          if (/:visible\b/.test(out)) {
+            reqVis = true;
+            out = out.replace(/:visible\b/g, '');
+          }
+          var re = /:(?:has-text|text)\(\s*(?:"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)'|([^)]+))\s*\)/g;
+          out = out.replace(re, function(_, dq, sq, bare) {
+            var raw = dq !== undefined ? dq : (sq !== undefined ? sq : bare);
+            textFilters.push(raw.replace(/\\"/g, '"').replace(/\\'/g, "'").trim());
+            return '';
+          });
+          out = out.replace(/\s+/g, ' ').trim();
+          if (!out || /^[>+~]$/.test(out)) out = '*';
+          return { css: out, reqVis: reqVis, textFilters: textFilters };
+        }
+        function __abQueryCssClause(rootNode, clause) {
+          var parsed = __abStripPseudo(clause);
+          var roots = (rootNode.nodeType === 9) ? __abCollectRoots(rootNode) : [rootNode];
+          var matched = [];
+          for (var rIdx = 0; rIdx < roots.length; rIdx++) {
+            var r = roots[rIdx];
+            var found = [];
+            try {
+              found = Array.from(r.querySelectorAll(parsed.css));
+            } catch (err) {
+              found = [];
+            }
+            for (var i = 0; i < found.length; i++) {
+              var el = found[i];
+              if (parsed.reqVis && !__abIsElVisible(el)) continue;
+              if (parsed.textFilters.length > 0) {
+                var txt = (el.innerText || el.textContent || el.value || '').toLowerCase();
+                var ok = parsed.textFilters.every(function(tf) {
+                  return txt.indexOf(tf.toLowerCase()) !== -1;
+                });
+                if (!ok) continue;
+              }
+              if (matched.indexOf(el) === -1) matched.push(el);
+            }
+          }
+          return matched;
+        }
+        function __abResolveInRoot(sel, rootNode) {
+          var base = rootNode || document;
+          if (sel.indexOf('__ab_frame__:') === 0) {
+            var fspec = JSON.parse(sel.slice(13));
+            var curDoc = base.nodeType === 9 ? base : (base.ownerDocument || document);
+            var frames = fspec.frames || [];
+            for (var fi = 0; fi < frames.length; fi++) {
+              var fEls = __abResolveInRoot(frames[fi], curDoc);
+              var frameEl = fEls && fEls[0];
+              if (!frameEl) return [];
+              var nextDoc = null;
+              try { nextDoc = frameEl.contentDocument || (frameEl.contentWindow && frameEl.contentWindow.document); } catch (secErr) { nextDoc = null; }
+              if (!nextDoc) return [];
+              curDoc = nextDoc;
+            }
+            return __abResolveInRoot(fspec.target, curDoc);
+          }
+          if (sel.indexOf('__ab_chain__:') === 0) {
+            var steps = JSON.parse(sel.slice(13));
+            var currentNodes = [base];
+            for (var si = 0; si < steps.length; si++) {
+              var nextNodes = [];
+              for (var ni = 0; ni < currentNodes.length; ni++) {
+                var res = __abResolveInRoot(steps[si], currentNodes[ni]);
+                for (var ri = 0; ri < res.length; ri++) {
+                  if (nextNodes.indexOf(res[ri]) === -1) nextNodes.push(res[ri]);
+                }
+              }
+              currentNodes = nextNodes;
+              if (currentNodes.length === 0) return [];
+            }
+            return currentNodes;
+          }
           if (sel.indexOf('__ab_text__:') === 0) {
             var spec = JSON.parse(sel.slice(12));
             var target = (spec.text || '').trim();
-            var all = Array.from(document.querySelectorAll('a,button,label,span,p,div,h1,h2,h3,h4,h5,h6,li,td,th,input,textarea'));
-            return all.filter(function(el) {
-              var txt = (el.innerText || el.textContent || el.value || '').trim();
-              if (!txt) return false;
-              return spec.exact ? (txt === target) : (txt.toLowerCase().indexOf(target.toLowerCase()) !== -1);
+            var roots = (base.nodeType === 9) ? __abCollectRoots(base) : [base];
+            var out = [];
+            roots.forEach(function(r) {
+              Array.from(r.querySelectorAll('a,button,label,span,p,div,h1,h2,h3,h4,h5,h6,li,td,th,input,textarea')).forEach(function(el) {
+                var txt = (el.innerText || el.textContent || el.value || '').trim();
+                if (!txt) return;
+                var ok = spec.exact ? (txt === target) : (txt.toLowerCase().indexOf(target.toLowerCase()) !== -1);
+                if (ok && out.indexOf(el) === -1) out.push(el);
+              });
             });
+            return out;
           }
           if (sel.indexOf('__ab_role__:') === 0) {
             var spec = JSON.parse(sel.slice(12));
             var role = (spec.role || '').toLowerCase();
-            var name = spec.name ? String(spec.name).toLowerCase() : null;
+            var name = spec.name !== undefined && spec.name !== null ? String(spec.name).trim() : null;
+            var exact = Boolean(spec.exact);
             var tagMap = {
               'button': 'button,input[type="button"],input[type="submit"],[role="button"]',
               'link': 'a[href],[role="link"]',
@@ -52,43 +187,62 @@ object JsDomScripts {
               'checkbox': 'input[type="checkbox"],[role="checkbox"]',
               'radio': 'input[type="radio"],[role="radio"]',
               'combobox': 'select,[role="combobox"]',
-              'heading': 'h1,h2,h3,h4,h5,h6,[role="heading"]'
+              'heading': 'h1,h2,h3,h4,h5,h6,[role="heading"]',
+              'group': '[role="group"],fieldset'
             };
             var css = tagMap[role] || ('[role="' + role + '"]');
-            var els = Array.from(document.querySelectorAll(css));
+            var roots = (base.nodeType === 9) ? __abCollectRoots(base) : [base];
+            var els = [];
+            roots.forEach(function(r) {
+              Array.from(r.querySelectorAll(css)).forEach(function(el) {
+                if (els.indexOf(el) === -1) els.push(el);
+              });
+            });
             if (!name) return els;
             return els.filter(function(el) {
-              var acc = (el.getAttribute('aria-label') || el.innerText || el.textContent || el.value || el.placeholder || '').trim().toLowerCase();
-              return acc.indexOf(name) !== -1;
+              var acc = (el.getAttribute('aria-label') || el.innerText || el.textContent || el.value || el.placeholder || '').trim();
+              return exact ? (acc === name) : (acc.toLowerCase().indexOf(name.toLowerCase()) !== -1);
             });
           }
           if (sel.indexOf('__ab_label__:') === 0) {
             var spec = JSON.parse(sel.slice(13));
             var target = (spec.label || '').trim().toLowerCase();
+            var docRef = base.nodeType === 9 ? base : (base.ownerDocument || document);
             var out = [];
-            var labels = Array.from(document.querySelectorAll('label'));
-            labels.forEach(function(lbl) {
+            Array.from(base.querySelectorAll('label')).forEach(function(lbl) {
               var txt = (lbl.innerText || lbl.textContent || '').trim().toLowerCase();
               var match = spec.exact ? (txt === target) : (txt.indexOf(target) !== -1);
               if (match) {
                 var forId = lbl.getAttribute('for');
                 if (forId) {
-                  var targetEl = document.getElementById(forId);
-                  if (targetEl) out.push(targetEl);
+                  var targetEl = docRef.getElementById(forId);
+                  if (targetEl && out.indexOf(targetEl) === -1) out.push(targetEl);
                 } else {
                   var nested = lbl.querySelector('input,textarea,select');
-                  if (nested) out.push(nested);
+                  if (nested && out.indexOf(nested) === -1) out.push(nested);
                 }
               }
             });
-            Array.from(document.querySelectorAll('[aria-label],[placeholder]')).forEach(function(el) {
+            Array.from(base.querySelectorAll('[aria-label],[placeholder]')).forEach(function(el) {
               var a = (el.getAttribute('aria-label') || el.getAttribute('placeholder') || '').trim().toLowerCase();
               var match = spec.exact ? (a === target) : (a.indexOf(target) !== -1);
               if (match && out.indexOf(el) === -1) out.push(el);
             });
             return out;
           }
-          return Array.from(document.querySelectorAll(sel));
+          var clauses = __abSplitCommas(sel);
+          if (clauses.length === 0) return [];
+          var combined = [];
+          for (var ci = 0; ci < clauses.length; ci++) {
+            var partMatches = __abQueryCssClause(base, clauses[ci]);
+            for (var pi = 0; pi < partMatches.length; pi++) {
+              if (combined.indexOf(partMatches[pi]) === -1) combined.push(partMatches[pi]);
+            }
+          }
+          return combined;
+        }
+        function __abResolveAll(sel) {
+          return __abResolveInRoot(sel, document);
         }
     """.trimIndent()
 
@@ -97,18 +251,18 @@ object JsDomScripts {
           try {
             ${resolverHelper()}
             var els = __abResolveAll(${jsString(selector)});
-            if (!els || els.length === 0) return JSON.stringify({count: 0, found: false});
+            if (!els || els.length === 0) return JSON.stringify({count: 0, found: false, checked: false});
             var el = els[$index];
-            if (!el) return JSON.stringify({count: els.length, found: false});
-            var style = window.getComputedStyle(el);
-            var rect = el.getBoundingClientRect();
-            var visible = style.display !== 'none' && style.visibility !== 'hidden' && parseFloat(style.opacity || '1') > 0 && (rect.width > 0 || rect.height > 0);
-            var enabled = !el.disabled;
+            if (!el) return JSON.stringify({count: els.length, found: false, checked: false});
+            var visible = __abIsElVisible(el);
+            var enabled = !el.disabled && el.getAttribute('aria-disabled') !== 'true';
+            var checked = Boolean(el.checked) || el.getAttribute('aria-checked') === 'true';
             return JSON.stringify({
               count: els.length,
               found: true,
               visible: visible,
-              enabled: enabled
+              enabled: enabled,
+              checked: checked
             });
           } catch (e) {
             return JSON.stringify({error: String(e)});
@@ -126,6 +280,50 @@ object JsDomScripts {
             el.scrollIntoView({block: "center", inline: "center"});
             var rect = el.getBoundingClientRect();
             return JSON.stringify({ok: true, value: {x: rect.left + rect.width / 2, y: rect.top + rect.height / 2}});
+          } catch (e) {
+            return JSON.stringify({ok: false, errorType: "AutomationError", message: String(e)});
+          }
+        })();
+    """.trimIndent()
+
+    fun boundingBox(selector: String, index: Int): String = """
+        (function() {
+          try {
+            ${resolverHelper()}
+            var els = __abResolveAll(${jsString(selector)});
+            var el = els && els[$index];
+            if (!el) return JSON.stringify({ok: true, value: null});
+            var rect = el.getBoundingClientRect();
+            return JSON.stringify({ok: true, value: {x: rect.left, y: rect.top, width: rect.width, height: rect.height}});
+          } catch (e) {
+            return JSON.stringify({ok: false, errorType: "AutomationError", message: String(e)});
+          }
+        })();
+    """.trimIndent()
+
+    fun scrollIntoView(selector: String, index: Int): String = """
+        (function() {
+          try {
+            ${resolverHelper()}
+            var els = __abResolveAll(${jsString(selector)});
+            var el = els && els[$index];
+            if (!el) return JSON.stringify({ok: false, errorType: "ElementNotFound", message: "Selector not found: " + ${jsString(selector)}});
+            el.scrollIntoView({block: "center", inline: "nearest"});
+            return JSON.stringify({ok: true, value: true});
+          } catch (e) {
+            return JSON.stringify({ok: false, errorType: "AutomationError", message: String(e)});
+          }
+        })();
+    """.trimIndent()
+
+    fun inputValue(selector: String, index: Int): String = """
+        (function() {
+          try {
+            ${resolverHelper()}
+            var els = __abResolveAll(${jsString(selector)});
+            var el = els && els[$index];
+            if (!el) return JSON.stringify({ok: false, errorType: "ElementNotFound", message: "Selector not found: " + ${jsString(selector)}});
+            return JSON.stringify({ok: true, value: el.value !== undefined && el.value !== null ? String(el.value) : ""});
           } catch (e) {
             return JSON.stringify({ok: false, errorType: "AutomationError", message: String(e)});
           }
@@ -556,10 +754,47 @@ object JsDomScripts {
         (function() {
           try {
             var __res = (function() { return ($script); })();
-            if (__res === undefined) {
+            if (typeof __res === 'function') {
+              __res = __res();
+            } else if (__res === undefined) {
               __res = (function() { $script })();
             }
             return JSON.stringify({ok: true, value: __res === undefined ? null : __res});
+          } catch (e) {
+            try {
+              var __stmt = (function() { $script })();
+              return JSON.stringify({ok: true, value: __stmt === undefined ? null : __stmt});
+            } catch (e2) {
+              return JSON.stringify({ok: false, errorType: "AutomationError", message: String(e2)});
+            }
+          }
+        })();
+    """.trimIndent()
+
+    fun evalOnElement(selector: String, index: Int, script: String, argJson: String = "null"): String = """
+        (function() {
+          try {
+            ${resolverHelper()}
+            var els = __abResolveAll(${jsString(selector)});
+            var el = els && els[$index];
+            if (!el) return JSON.stringify({ok: false, errorType: "ElementNotFound", message: "Selector not found: " + ${jsString(selector)}});
+            var __fn = ($script);
+            var __res = (typeof __fn === 'function') ? __fn(el, $argJson) : __fn;
+            return JSON.stringify({ok: true, value: __res === undefined ? null : __res});
+          } catch (e) {
+            return JSON.stringify({ok: false, errorType: "AutomationError", message: String(e)});
+          }
+        })();
+    """.trimIndent()
+
+    fun mouseMove(x: Double, y: Double): String = """
+        (function() {
+          try {
+            var target = document.elementFromPoint($x, $y) || document.body;
+            if (target) {
+              target.dispatchEvent(new MouseEvent('mousemove', {bubbles: true, clientX: $x, clientY: $y}));
+            }
+            return JSON.stringify({ok: true, value: true});
           } catch (e) {
             return JSON.stringify({ok: false, errorType: "AutomationError", message: String(e)});
           }

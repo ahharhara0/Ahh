@@ -317,6 +317,7 @@ fun AutoBrowserMainScreen(
                                 selectedTaskFilter = selectedTaskFilter,
                                 onRun = onRunWithPermissionCheck,
                                 onOpenScripts = { showScriptsSheet = true },
+                                onImportPy = { importPyLauncher.launch(arrayOf("text/*", "application/octet-stream")) },
                                 onOpenSaveAs = { showSaveAsDialog = true },
                                 onOpenDocs = { docsInitialTab = 0; showDocsSheet = true },
                                 onOpenExamples = { docsInitialTab = 1; showDocsSheet = true },
@@ -391,6 +392,7 @@ fun AutoBrowserMainScreen(
                                     selectedTaskFilter = selectedTaskFilter,
                                     onRun = onRunWithPermissionCheck,
                                     onOpenScripts = { showScriptsSheet = true },
+                                    onImportPy = { importPyLauncher.launch(arrayOf("text/*", "application/octet-stream")) },
                                     onOpenSaveAs = { showSaveAsDialog = true },
                                     onOpenDocs = { docsInitialTab = 0; showDocsSheet = true },
                                     onOpenExamples = { docsInitialTab = 1; showDocsSheet = true },
@@ -684,6 +686,7 @@ private fun AutomationWorkspacePanel(
     selectedTaskFilter: String?,
     onRun: () -> Unit,
     onOpenScripts: () -> Unit,
+    onImportPy: () -> Unit,
     onOpenSaveAs: () -> Unit,
     onOpenDocs: () -> Unit,
     onOpenExamples: () -> Unit,
@@ -731,7 +734,8 @@ private fun AutomationWorkspacePanel(
                     onOpenDocs = onOpenDocs,
                     onOpenExamples = onOpenExamples,
                     onScheduleRun = { viewModel.scheduleCurrentScript(1L) },
-                    onInspectPage = viewModel::inspectActivePageToPythonScript
+                    onInspectPage = viewModel::inspectActivePageToPythonScript,
+                    onImportPy = onImportPy
                 )
                 AutomationPanelTab.CONSOLE -> ConsolePane(
                     logs = logs,

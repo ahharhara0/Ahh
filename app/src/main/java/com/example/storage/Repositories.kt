@@ -120,16 +120,17 @@ class RoomScriptRepository(private val dao: ScriptDao) : ScriptRepository {
                     name = "browser_context_demo.py",
                     folder = "Templates",
                     code = """
-                        # Playwright-compatible context style
-                        from autobrowser import sync_playwright
+                        # Standard Playwright sync_api script (runs directly inside AutoBrowser WebView)
+                        from playwright.sync_api import sync_playwright, TimeoutError as PlaywrightTimeoutError
 
                         with sync_playwright() as p:
-                            b = p.chromium.launch()
-                            p1 = b.new_page()
-                            p1.goto("https://example.com")
-                            print("Page 1:", p1.title())
-                            p1.evaluate("window.scrollTo(0, document.body.scrollHeight)")
-                            print("Done scrolling!")
+                            context = p.chromium.launch_persistent_context(user_data_dir="profile")
+                            tab1 = context.pages[0] if context.pages else context.new_page()
+                            tab1.goto("https://example.com", wait_until="domcontentloaded")
+                            print("Tab 1 URL:", tab1.url, "| Title:", tab1.title())
+                            tab1.locator('a:has-text("More information"):visible').first.wait_for(state="visible", timeout=5000)
+                            tab1.evaluate("window.scrollTo(0, document.body.scrollHeight)")
+                            print("Done!")
                     """.trimIndent(),
                     isTemplate = true,
                     createdAt = now - 3000,
