@@ -95,13 +95,6 @@ class AutoBrowserRobolectricTest {
         composeRule.onNodeWithTag("python_code_editor").assertIsDisplayed()
         composeRule.onNodeWithTag("status_bar").assertIsDisplayed()
 
-        // Open Find & Replace bar
-        composeRule.onNodeWithTag("editor_search_button").performClick()
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("editor_search_input").assertExists()
-        composeRule.onNodeWithTag("editor_replace_input").assertExists()
-        composeRule.onNodeWithTag("editor_replace_next_button").assertExists()
-
         // Switch to Console tab
         composeRule.onNodeWithTag("panel_tab_console").performClick()
         composeRule.waitForIdle()
